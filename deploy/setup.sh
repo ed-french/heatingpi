@@ -28,10 +28,12 @@ fi
 echo "==> Granting serial (valve/temp board) and GPIO (relay) access"
 sudo usermod -aG dialout,gpio "$USER_NAME"
 
-echo "==> Capping journald size to protect the SD card"
-sudo mkdir -p /etc/systemd/journald.conf.d
+echo "==> Keeping logs across reboots (capped in size to protect the SD card)"
+# Pi OS defaults to volatile (RAM-only) logs, which lose the evidence when the Pi resets
+sudo mkdir -p /etc/systemd/journald.conf.d /var/log/journal
 sudo tee /etc/systemd/journald.conf.d/heatingpi.conf >/dev/null <<'EOF'
 [Journal]
+Storage=persistent
 SystemMaxUse=50M
 EOF
 sudo systemctl restart systemd-journald
