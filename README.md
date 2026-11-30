@@ -35,7 +35,7 @@ Raspberry Pi controller for the oil boiler, the heating and hot-water zone valve
    ~/heatingpi/heatingpi/deploy/setup.sh
    ```
    `setup.sh` does the following, and is safe to re-run:
-   - installs `uv` and builds `.venv` from `uv.lock`
+   - builds `.venv` with the system Python and the versions pinned in `requirements.txt` (`uv` segfaults on the Pi 3)
    - adds the user to the `dialout` and `gpio` groups
    - caps the journald log size
    - installs and starts the `heatingpi` systemd service
@@ -56,7 +56,7 @@ sudo systemctl restart heatingpi      # after a git pull / settings change
 sudo systemctl stop heatingpi         # before running a force_*.py script
 ```
 
-To update the code: `cd ~/heatingpi/heatingpi && git pull && ~/.local/bin/uv sync --frozen && sudo systemctl restart heatingpi`
+To update the code: `cd ~/heatingpi/heatingpi && git pull && .venv/bin/pip install -r requirements.txt && sudo systemctl restart heatingpi`
 
 ## Protecting the SD card
 
@@ -68,3 +68,11 @@ The previous card died, so writes are now kept down:
 For more protection, once everything is working, turn on the read-only overlay filesystem. In `sudo raspi-config`, go to *Performance Options → Overlay File System* and say yes to both prompts.
 
 With the overlay on, nothing is written to the card at all, and logs are lost on reboot. Turn it off again before running `git pull` or changing settings.
+
+## Changing dependencies
+
+Manage dependencies with `uv` on the dev machine (`uv add ...`). Then regenerate the file the Pi installs from, and commit it:
+
+```bash
+uv export --frozen --no-dev --no-emit-project --no-hashes --no-header --no-annotate -o requirements.txt
+```

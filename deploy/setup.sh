@@ -6,18 +6,23 @@ set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 USER_NAME="$(id -un)"
-UV="$HOME/.local/bin/uv"
 
 echo "==> Repo: $REPO_DIR  User: $USER_NAME"
 
-echo "==> Installing uv (if missing)"
-if [ ! -x "$UV" ]; then
-    curl -LsSf https://astral.sh/uv/install.sh | sh
-fi
+# uv segfaults on the Pi 3, so the Pi uses the system Python (3.13 on Trixie)
+# and pip, installing the versions pinned in requirements.txt.
+# requirements.txt is generated from uv.lock on the dev machine with:
+#   uv export --frozen --no-dev --no-emit-project --no-hashes --no-header --no-annotate -o requirements.txt
+echo "==> Installing python3-venv"
+sudo apt-get install -y python3-venv
 
-echo "==> Creating virtualenv from uv.lock"
+echo "==> Creating virtualenv from requirements.txt"
 cd "$REPO_DIR"
-"$UV" sync --frozen
+if [ -d .venv ] && ! .venv/bin/python -c 'import sys' 2>/dev/null; then
+    rm -rf .venv   # leftover/broken venv
+fi
+[ -d .venv ] || python3 -m venv .venv
+.venv/bin/pip install --upgrade -r requirements.txt
 
 echo "==> Granting serial (valve/temp board) and GPIO (relay) access"
 sudo usermod -aG dialout,gpio "$USER_NAME"
@@ -31,6 +36,9 @@ EOF
 sudo systemctl restart systemd-journald
 
 echo "==> Installing systemd service"
+# A masked unit is a symlink to /dev/null; tee would follow it and write nothing.
+sudo systemctl unmask heatingpi.service 2>/dev/null || true
+sudo rm -f /etc/systemd/system/heatingpi.service
 sed -e "s|__USER__|$USER_NAME|g" -e "s|__REPO_DIR__|$REPO_DIR|g" \
     "$REPO_DIR/deploy/heatingpi.service" | sudo tee /etc/systemd/system/heatingpi.service >/dev/null
 sudo systemctl daemon-reload
