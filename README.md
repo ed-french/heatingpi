@@ -38,6 +38,7 @@ Raspberry Pi controller for the oil boiler, the heating and hot-water zone valve
    - builds `.venv` with the system Python and the versions pinned in `requirements.txt` (`uv` segfaults on the Pi 3)
    - adds the user to the `dialout` and `gpio` groups
    - caps the journald log size
+   - turns off Wi-Fi power saving (it makes the Pi drop off the network)
    - installs and starts the `heatingpi` systemd service
 4. Reboot once (`sudo reboot`) so the new group memberships apply, then check:
    ```bash

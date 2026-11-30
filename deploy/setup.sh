@@ -36,6 +36,18 @@ SystemMaxUse=50M
 EOF
 sudo systemctl restart systemd-journald
 
+echo "==> Disabling Wi-Fi power saving (it makes the Pi drop off the network)"
+sudo mkdir -p /etc/NetworkManager/conf.d
+sudo tee /etc/NetworkManager/conf.d/wifi-powersave-off.conf >/dev/null <<'EOF'
+[connection]
+wifi.powersave = 2
+EOF
+# Apply now without restarting NetworkManager (which would drop an SSH session);
+# the config file makes it permanent from the next boot.
+if command -v iw >/dev/null && [ -e /sys/class/net/wlan0 ]; then
+    sudo iw wlan0 set power_save off || true
+fi
+
 echo "==> Installing systemd service"
 # A masked unit is a symlink to /dev/null; tee would follow it and write nothing.
 sudo systemctl unmask heatingpi.service 2>/dev/null || true
