@@ -116,7 +116,13 @@ class MainState(threading.Thread):
                         if self.valve_temp_states.hw_valve_open:
                             relays.hot_water_pump.on()
                             self.hot_water.change_state("HEATING")
-                        
+
+                        elif self.hot_water.mins_since_change()>settings.VALVE_OPEN_TIMEOUT_MINS:
+                            # Valve never acknowledged opening - assume it has and run the pump anyway
+                            logging.error(f"\n{'='*60}\nHot water valve failed to acknowledge opening in {settings.VALVE_OPEN_TIMEOUT_MINS} minutes, turning pump on anyway!\n{'='*60}\n")
+                            relays.hot_water_pump.on()
+                            self.hot_water.change_state("HEATING")
+
 
             else:
                 match self.hot_water:
@@ -150,9 +156,9 @@ class MainState(threading.Thread):
                             relays.heating_pump.on()
                             self.heating.change_state("HEATING")
 
-                        if self.heating.mins_since_change()>3.0:
-                            # Been opening for 3 minutes, something is wrong, turn it off
-                            logging.error(f"\n{'='*60}\nHeating valve failed to open in 3 minutes, turning pump on anyway!\n{'='*60}\n")
+                        elif self.heating.mins_since_change()>settings.VALVE_OPEN_TIMEOUT_MINS:
+                            # Valve never acknowledged opening - assume it has and run the pump anyway
+                            logging.error(f"\n{'='*60}\nHeating valve failed to acknowledge opening in {settings.VALVE_OPEN_TIMEOUT_MINS} minutes, turning pump on anyway!\n{'='*60}\n")
                             relays.heating_pump.on()
                             self.heating.change_state("HEATING")
                         

@@ -13,4 +13,6 @@ if HOT_WATER_OFF_TEMPERATURE-HOT_WATER_ON_TEMPERATURE<1.9:
 
 SERVER_STATE_FETCH_INTERVAL_S=100
 
+VALVE_OPEN_TIMEOUT_MINS=3.0 # If a zone valve hasn't acknowledged opening by then, assume it has and start the pump
+
 FAKE_WAIT_FOR_VALVE_TIME_S=10
