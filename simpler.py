@@ -37,7 +37,7 @@ def get_main_system_state(url)->SysHeatState:
     try:
         r=requests.get(url)
         main_state=r.json()
-        logging.info(f"Found state: {main_state}")
+        logging.debug(f"Found state: {main_state}")
         shs=SysHeatState.from_JSON(main_state)
         logging.info(f"""Server says:.....................
                 {shs.heating_currently_on=}

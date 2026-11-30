@@ -9,3 +9,6 @@ wheels/
 # Virtual environments
 .venv
 credentials.py
+# Logs
+output.txt
+*.log
