@@ -37,6 +37,9 @@ def index():
 
 
 if __name__=="__main__":
-
-
-    app.run(host="0.0.0.0",port=8181)
+    # If the web server can't start (e.g. port in use) or ever stops, don't leave the
+    # serial thread keeping a half-dead process alive: relays off and let systemd restart us.
+    try:
+        app.run(host="0.0.0.0",port=8181)
+    finally:
+        simpler.fail_safe_exit()

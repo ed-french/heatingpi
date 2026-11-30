@@ -10,8 +10,20 @@ import valves_and_temps
 import datetime
 import requests
 import time
+import os
 
 import threading
+
+
+def fail_safe_exit():
+    """Switch every relay off and kill the whole process (systemd restarts it).
+    os._exit is used so a stuck non-daemon thread can't keep a broken process alive."""
+    try:
+        relays.Relay.reset_all()
+    except BaseException:
+        logging.exception("Failed to reset relays during fail-safe exit")
+    logging.critical("Fail-safe exit: all relays off, exiting so systemd restarts the service")
+    os._exit(1)
 
 @dataclass
 class SysHeatState:
@@ -24,10 +36,12 @@ class SysHeatState:
 
     @classmethod
     def from_JSON(cls,jsondict):
-        return cls(jsondict["heating_currently_on"],
-                   jsondict["hot_water_currently_on"],
+        # Coerce types here so bad/missing values fail inside get_main_system_state's
+        # try (=> "everything off") rather than later in the control loop
+        return cls(bool(jsondict["heating_currently_on"]),
+                   bool(jsondict["hot_water_currently_on"]),
                    datetime.datetime.fromisoformat(jsondict["heating_boost_timeout"]),
-                   jsondict["hot_water_temperature"],
+                   float(jsondict["hot_water_temperature"]),
                    datetime.datetime.fromisoformat(jsondict["hot_water_last_temp_dt"]),
                    datetime.datetime.fromisoformat(jsondict["hot_water_boost_requested"]))
 
@@ -35,7 +49,8 @@ class SysHeatState:
 
 def get_main_system_state(url)->SysHeatState:
     try:
-        r=requests.get(url)
+        r=requests.get(url,timeout=settings.SERVER_REQUEST_TIMEOUT_S)
+        r.raise_for_status()
         main_state=r.json()
         logging.debug(f"Found state: {main_state}")
         shs=SysHeatState.from_JSON(main_state)
@@ -86,116 +101,136 @@ class MainState(threading.Thread):
         self.valve_temp_thread.start()
 
     def run(self):
+        # If anything unexpected goes wrong, or the serial thread dies, we can no longer
+        # trust our state: switch every relay off and exit so systemd restarts us cleanly.
+        try:
+            while True:
+                if not self.valve_temp_thread.is_alive():
+                    raise RuntimeError("Valve/temperature serial thread has died")
+                self.control_pass()
+                time.sleep(7)
+        except BaseException:
+            logging.exception("Control loop failed")
+            fail_safe_exit()
 
-        while True:
-            # Fetch requirements from server
-            server_state:SysHeatState=get_main_system_state(settings.URL_TO_FETCH_SYSTEM_STATE)
+    def control_pass(self):
+        # Fetch requirements from server
+        server_state:SysHeatState=get_main_system_state(settings.URL_TO_FETCH_SYSTEM_STATE)
 
-            # Calculate if we want to heat water
-            heat_water= server_state.hot_water_temperature<settings.HOT_WATER_OFF_TEMPERATURE and server_state.hot_water_currently_on
+        # Calculate if we want to heat water
+        heat_water= server_state.hot_water_temperature<settings.HOT_WATER_OFF_TEMPERATURE and server_state.hot_water_currently_on
 
-            # Calculate if we want to heat radiators
-            heat_radiators=server_state.heating_currently_on
+        # Calculate if we want to heat radiators
+        heat_radiators=server_state.heating_currently_on
 
-            logging.info(f"Heating wanted: {heat_radiators}, Hotter water wanted: {heat_water}")
+        logging.info(f"Heating wanted: {heat_radiators}, Hotter water wanted: {heat_water}")
 
+        # Only trust the valve-open flags if the board has reported recently; stale flags
+        # (e.g. frozen at "open" after a USB glitch) could start a pump before its valve opens.
+        # If stale, the valve-open timeout below still gets the pumps going.
+        valve_data_age_s=self.valve_temp_thread.data_age_s()
+        valve_data_fresh=valve_data_age_s<settings.VALVE_DATA_MAX_AGE_S
+        if valve_data_fresh:
             logging.info(f"Valves and temps: {self.valve_temp_states}")
+        else:
+            logging.warning(f"Valve/temp data is stale ({valve_data_age_s:.0f}s old), ignoring valve-open flags: {self.valve_temp_states}")
+        hw_valve_open=valve_data_fresh and bool(self.valve_temp_states.hw_valve_open)
+        rad_valve_open=valve_data_fresh and bool(self.valve_temp_states.rad_valve_open)
 
-            # Update the hw_state
-            if heat_water:
-                match self.hot_water:
-                    case "OFF":
-                        # open the valve
-                        relays.hot_water_valve.on()
-                        logging.info("Hotter water demanded, starting to open valve")
-                        self.hot_water.change_state("OPENING_VALVE")
-                        
+        # Update the hw_state
+        if heat_water:
+            match self.hot_water:
+                case "OFF":
+                    # open the valve
+                    relays.hot_water_valve.on()
+                    logging.info("Hotter water demanded, starting to open valve")
+                    self.hot_water.change_state("OPENING_VALVE")
+                    
 
-                    case "OPENING_VALVE":
-                        # is the valve open
-                        if self.valve_temp_states.hw_valve_open:
-                            relays.hot_water_pump.on()
-                            self.hot_water.change_state("HEATING")
+                case "OPENING_VALVE":
+                    # is the valve open
+                    if hw_valve_open:
+                        relays.hot_water_pump.on()
+                        self.hot_water.change_state("HEATING")
 
-                        elif self.hot_water.mins_since_change()>settings.VALVE_OPEN_TIMEOUT_MINS:
-                            # Valve never acknowledged opening - assume it has and run the pump anyway
-                            logging.error(f"\n{'='*60}\nHot water valve failed to acknowledge opening in {settings.VALVE_OPEN_TIMEOUT_MINS} minutes, turning pump on anyway!\n{'='*60}\n")
-                            relays.hot_water_pump.on()
-                            self.hot_water.change_state("HEATING")
+                    elif self.hot_water.mins_since_change()>settings.VALVE_OPEN_TIMEOUT_MINS:
+                        # Valve never acknowledged opening - assume it has and run the pump anyway
+                        logging.error(f"\n{'='*60}\nHot water valve failed to acknowledge opening in {settings.VALVE_OPEN_TIMEOUT_MINS} minutes, turning pump on anyway!\n{'='*60}\n")
+                        relays.hot_water_pump.on()
+                        self.hot_water.change_state("HEATING")
 
 
-            else:
-                match self.hot_water:
-                    case "HEATING":
-                        # We need to switch off the heating
-                        relays.hot_water_valve.off()
-                        relays.hot_water_pump.off()
-                        self.hot_water.change_state("OFF")
-                        
+        else:
+            match self.hot_water:
+                case "HEATING":
+                    # We need to switch off the heating
+                    relays.hot_water_valve.off()
+                    relays.hot_water_pump.off()
+                    self.hot_water.change_state("OFF")
+                    
 
-                    case "OPENING_VALVE":
-                        # We want the heating to stop, so kill it
-                        relays.hot_water_valve.off()
-                        relays.hot_water_pump.off()
-                        self.hot_water.change_state("OFF")
-                        
+                case "OPENING_VALVE":
+                    # We want the heating to stop, so kill it
+                    relays.hot_water_valve.off()
+                    relays.hot_water_pump.off()
+                    self.hot_water.change_state("OFF")
+                    
 
-            # Update the heating state
-            if heat_radiators:
-                match self.heating:
-                    case "OFF":
-                        # open the valve
-                        relays.heating_valve.on()
-                        self.heating.change_state("OPENING_VALVE")
-                        logging.info(f"started opening heating valve\n\t because:\n\t\t{heat_radiators=}, {self.heating=}" )
-                        
+        # Update the heating state
+        if heat_radiators:
+            match self.heating:
+                case "OFF":
+                    # open the valve
+                    relays.heating_valve.on()
+                    self.heating.change_state("OPENING_VALVE")
+                    logging.info(f"started opening heating valve\n\t because:\n\t\t{heat_radiators=}, {self.heating=}" )
+                    
 
-                    case "OPENING_VALVE":
-                        # is the valve open
-                        if self.valve_temp_states.rad_valve_open:
-                            relays.heating_pump.on()
-                            self.heating.change_state("HEATING")
+                case "OPENING_VALVE":
+                    # is the valve open
+                    if rad_valve_open:
+                        relays.heating_pump.on()
+                        self.heating.change_state("HEATING")
 
-                        elif self.heating.mins_since_change()>settings.VALVE_OPEN_TIMEOUT_MINS:
-                            # Valve never acknowledged opening - assume it has and run the pump anyway
-                            logging.error(f"\n{'='*60}\nHeating valve failed to acknowledge opening in {settings.VALVE_OPEN_TIMEOUT_MINS} minutes, turning pump on anyway!\n{'='*60}\n")
-                            relays.heating_pump.on()
-                            self.heating.change_state("HEATING")
-                        
+                    elif self.heating.mins_since_change()>settings.VALVE_OPEN_TIMEOUT_MINS:
+                        # Valve never acknowledged opening - assume it has and run the pump anyway
+                        logging.error(f"\n{'='*60}\nHeating valve failed to acknowledge opening in {settings.VALVE_OPEN_TIMEOUT_MINS} minutes, turning pump on anyway!\n{'='*60}\n")
+                        relays.heating_pump.on()
+                        self.heating.change_state("HEATING")
+                    
 
-            else:
-                match self.heating:
-                    case "HEATING":
-                        # We need to switch off the heating
-                        relays.heating_valve.off()
-                        relays.heating_pump.off()
-                        self.heating.change_state("OFF")
-                        logging.info("heating stopped")
-                        
+        else:
+            match self.heating:
+                case "HEATING":
+                    # We need to switch off the heating
+                    relays.heating_valve.off()
+                    relays.heating_pump.off()
+                    self.heating.change_state("OFF")
+                    logging.info("heating stopped")
+                    
 
-                    case "OPENING_VALVE":
-                        # We want the heating to stop, so kill it
-                        relays.heating_valve.off()
-                        relays.heating_pump.off()
-                        self.heating.change_state("OFF")
-                        logging.info("Heating stopped early")
-                        
-            # Calculate if boiler should be burning
+                case "OPENING_VALVE":
+                    # We want the heating to stop, so kill it
+                    relays.heating_valve.off()
+                    relays.heating_pump.off()
+                    self.heating.change_state("OFF")
+                    logging.info("Heating stopped early")
+                    
+        # Calculate if boiler should be burning
 
-            boiler_required= (heat_water and self.hot_water=="HEATING") or (heat_radiators and self.heating=="HEATING")
-            if boiler_required:
-                relays.boiler_heat_req.on()
-            else:
-                relays.boiler_heat_req.off()
+        boiler_required= (heat_water and self.hot_water=="HEATING") or (heat_radiators and self.heating=="HEATING")
+        if boiler_required:
+            relays.boiler_heat_req.on()
+        else:
+            relays.boiler_heat_req.off()
 
-            logging.info("\n\n")
-            time.sleep(7)
+        logging.info("\n\n")
 
     def __str__(self):
         return f"""Heating: 
         Radiators demand: {self.heating}
         Hotter water damand: {self.hot_water}
-        Valve temps: {self.valve_temp_states}
+        Valve temps: {self.valve_temp_states} ({self.valve_temp_thread.data_age_s():.0f}s old)
         Relays: 
             HW valve {relays.hot_water_valve}
             HW pump {relays.hot_water_pump}
