@@ -98,14 +98,19 @@ class MainState(threading.Thread):
         self.hot_water=SimpleState(["OFF","OPENING_VALVE","HEATING"],"OFF")   
         self.valve_temp_states=valves_and_temps.ValveTempState.new_blank() # Continuously updates by the thread below by serial monitoring
         self.valve_temp_thread=valves_and_temps.ValvesTemps(self.valve_temp_states)
-        self.valve_temp_thread.start()
+        if settings.VALVE_BOARD_ENABLED:
+            self.valve_temp_thread.start()
+        else:
+            # Never open the serial port: on the current build doing so resets the whole Pi
+            logging.warning(f"Valve/temp board DISABLED in settings: pumps will start after the "
+                            f"{settings.VALVE_OPEN_TIMEOUT_MINS} min valve-open timeout instead of on valve confirmation")
 
     def run(self):
         # If anything unexpected goes wrong, or the serial thread dies, we can no longer
         # trust our state: switch every relay off and exit so systemd restarts us cleanly.
         try:
             while True:
-                if not self.valve_temp_thread.is_alive():
+                if settings.VALVE_BOARD_ENABLED and not self.valve_temp_thread.is_alive():
                     raise RuntimeError("Valve/temperature serial thread has died")
                 self.control_pass()
                 time.sleep(7)
@@ -129,8 +134,10 @@ class MainState(threading.Thread):
         # (e.g. frozen at "open" after a USB glitch) could start a pump before its valve opens.
         # If stale, the valve-open timeout below still gets the pumps going.
         valve_data_age_s=self.valve_temp_thread.data_age_s()
-        valve_data_fresh=valve_data_age_s<settings.VALVE_DATA_MAX_AGE_S
-        if valve_data_fresh:
+        valve_data_fresh=settings.VALVE_BOARD_ENABLED and valve_data_age_s<settings.VALVE_DATA_MAX_AGE_S
+        if not settings.VALVE_BOARD_ENABLED:
+            pass # warned once at startup; valve-open timeout handles the pumps
+        elif valve_data_fresh:
             logging.info(f"Valves and temps: {self.valve_temp_states}")
         else:
             logging.warning(f"Valve/temp data is stale ({valve_data_age_s:.0f}s old), ignoring valve-open flags: {self.valve_temp_states}")
@@ -226,11 +233,16 @@ class MainState(threading.Thread):
 
         logging.info("\n\n")
 
+    def _valve_temps_str(self)->str:
+        if not settings.VALVE_BOARD_ENABLED:
+            return "board disabled in settings (VALVE_BOARD_ENABLED=False)"
+        return f"{self.valve_temp_states} ({self.valve_temp_thread.data_age_s():.0f}s old)"
+
     def __str__(self):
-        return f"""Heating: 
+        return f"""Heating:
         Radiators demand: {self.heating}
         Hotter water damand: {self.hot_water}
-        Valve temps: {self.valve_temp_states} ({self.valve_temp_thread.data_age_s():.0f}s old)
+        Valve temps: {self._valve_temps_str()}
         Relays: 
             HW valve {relays.hot_water_valve}
             HW pump {relays.hot_water_pump}

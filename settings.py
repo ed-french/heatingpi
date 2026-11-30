@@ -15,6 +15,10 @@ SERVER_STATE_FETCH_INTERVAL_S=100
 
 SERVER_REQUEST_TIMEOUT_S=10 # Give up on the house server after this; treated as "everything off"
 
+VALVE_BOARD_ENABLED=False # ESP32 valve/temp board on /dev/ttyACM0. Disabled because opening its serial
+                          # port resets the Pi on the Trixie build. When False the port is never opened
+                          # and pumps start after VALVE_OPEN_TIMEOUT_MINS instead of on valve confirmation.
+
 VALVE_DATA_MAX_AGE_S=30 # Valve/temp board readings older than this are ignored (board sends every few seconds)
 
 VALVE_OPEN_TIMEOUT_MINS=3.0 # If a zone valve hasn't acknowledged opening by then, assume it has and start the pump
