@@ -18,11 +18,12 @@ sudo apt-get install -y python3-venv
 
 echo "==> Creating virtualenv from requirements.txt"
 cd "$REPO_DIR"
-if [ -d .venv ] && ! .venv/bin/python -c 'import sys' 2>/dev/null; then
-    rm -rf .venv   # leftover/broken venv
+if [ -d .venv ] && ! .venv/bin/python -m pip --version >/dev/null 2>&1; then
+    echo "    Removing old/broken .venv (no working pip, e.g. one left by uv)"
+    rm -rf .venv
 fi
 [ -d .venv ] || python3 -m venv .venv
-.venv/bin/pip install --upgrade -r requirements.txt
+.venv/bin/python -m pip install --upgrade -r requirements.txt
 
 echo "==> Granting serial (valve/temp board) and GPIO (relay) access"
 sudo usermod -aG dialout,gpio "$USER_NAME"
