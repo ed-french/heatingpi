@@ -2,7 +2,9 @@
 
 URL_TO_FETCH_SYSTEM_STATE="http://192.168.1.125/systemstate"
 
-HOT_WATER_SHUTDOWN_TEMPERATURE=64
+HOT_WATER_SHUTDOWN_TEMPERATURE=64 # Tank at/above this: hot water forced off whatever the server asks (logged as an error)
+
+HOT_WATER_TEMP_MAX_AGE_MINS=20 # Tank reading older than this (by the server's clock): don't heat hot water
 
 HOT_WATER_OFF_TEMPERATURE=47 # if it's above this the hot water will stop heating
 HOT_WATER_ON_TEMPERATURE=45 # If it falls below this the hot water will heat
