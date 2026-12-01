@@ -84,27 +84,23 @@ These are in priority order: safety first, then stopping things from switching o
 
 ### 1. Safety
 
-1. **Cut off hot water if the tank gets too hot.** `HOT_WATER_SHUTDOWN_TEMPERATURE` (64 °C) is set but never used. If the tank is at or above it, force the hot-water valve, the hot-water pump and the boiler request off, whatever the server asks for, and log an error.
-2. **Don't heat hot water on an old tank reading.** The server sends `hot_water_last_temp_dt`, but nothing checks it. If the reading is older than about 10 minutes, treat hot water as not wanted. Work out the age from the server's own clock, or allow for clock differences, so a slightly wrong clock on the Pi doesn't block or allow heating.
-3. **Use `time.monotonic()` for the valve timeout.** `SimpleState` uses `datetime.now()`. The Pi 3 has no real-time clock, so the clock jumps forward when it syncs with NTP after boot. A valve that starts opening just before the jump looks as if it timed out at once, and its pump starts before the valve is open. Keep `datetime` only for display.
+1. ✅ **Cut off hot water if the tank gets too hot** (`c2d31aa`). At or above `HOT_WATER_SHUTDOWN_TEMPERATURE` (64 °C), hot water is forced off whatever the server asks, with no pump overrun.
+2. ✅ **Don't heat hot water on an old tank reading** (`c2d31aa`). The reading's age is measured against the server's own clock (its HTTP `Date` header); older than `HOT_WATER_TEMP_MAX_AGE_MINS` (20) means no hot water.
+3. ✅ **Use `time.monotonic()` for the valve timeout** (`c2d31aa`). An NTP clock jump after boot can no longer make a valve time out at once.
 
 ### 2. Stop unnecessary switching
 
-4. **Hysteresis for hot water.** At the moment hot water heats whenever the tank is below `HOT_WATER_OFF_TEMPERATURE` (47 °C), so it can switch on and off around that one temperature. Start heating below `HOT_WATER_ON_TEMPERATURE` (45 °C) and keep going until 47 °C.
-5. **Ride out a single failed server fetch.** One timeout or bad reply currently means "everything off", which closes the valves and stops the pumps. Keep the last good state for a few fetches (about 1 minute) before failing safe to off.
-6. **Pump overrun.** The old wiring didn't do this, but it's the prudent choice. When the burn ends, keep the pump that was running going for about 2 minutes, with its valve still open, to carry the remaining heat out of the boiler. Make the time a setting, such as `PUMP_OVERRUN_MINS = 2`. If demand comes back during the overrun, go straight back to heating. The fail-safe exit still switches everything off at once.
+4. ✅ **Hysteresis for hot water** (`51f3db9`). Starts below 45 °C, then heats until 47 °C.
+5. ✅ **Ride out a single failed server fetch** (`2b79ca2`). The last good server state is used for up to `SERVER_FAILURE_GRACE_S` (60 s), then everything goes off.
+6. ✅ **Pump overrun** (`514e3ad`). After each burn the pump keeps running, valve open, for `PUMP_OVERRUN_MINS` (2). Demand coming back during the overrun goes straight back to heating.
 
 ### 3. Report problems
 
-7. **Review how the system reports problems.** At the moment problems only show up in the journal, so nobody hears about them. The household server has an endpoint that sends Telegram messages.
-   - Decide which events should send a message: the fail-safe exit or a service restart, a valve that hasn't confirmed it is open (the timeout), stale valve-board data, the server unreachable for several minutes, the over-temperature cutoff, and an old tank reading.
-   - Send each problem once, plus a message when it clears, not every 7-second pass.
-   - Send messages from a background thread with a short timeout, so a slow or failed send can never hold up the control loop.
-   - Messages sent while the server is down will fail. A restart notice sent once the service is back up covers most of that gap.
+7. ✅ **Report problems** (`938f91c`). `notifier.py` sends to the house server's `/device_fault` endpoint (Telegram): fail-safe exits, Pi reboots, the valve board going silent, valves not confirming, the house server unreachable, the tank too hot or its reading too old, and under-voltage. Each problem is sent once, with a reminder every 12 h and a message when it clears. Problems also show at the top of the status page.
 
 ### 4. Cut log writes and make rebuilds repeatable
 
-8. **Log relay changes only when the state changes.** `Relay.set_value` logs every call, so "boiler_heat_req off" is written every 7 seconds. Log only when `is_on` changes. This is also less wear on the SD card.
+8. ✅ **Log relay changes only when the state changes**. The pin is still driven on every pass, but only actual changes are logged.
 9. **Update the "Setting up a new SD card" section for the image we now use.** That is Raspberry Pi OS Bookworm 2024-11-19 with kernel 6.6. The current Raspberry Pi Imager doesn't apply its customisation to that image, so:
    - Add the boot-partition prep script (`firstrun.sh` plus the hook in `cmdline.txt`) to `deploy/`.
    - Add the kernel hold (`apt-mark hold linux-image-rpi-v8 linux-image-rpi-2712 raspi-firmware`) to `setup.sh`.
@@ -117,5 +113,14 @@ These are in priority order: safety first, then stopping things from switching o
 
 ### 6. Tidying up
 
-13. Remove `FAKE_WAIT_FOR_VALVE_TIME_S`, which nothing uses. Fix the "damand" typo on the status page.
+13. Remove `FAKE_WAIT_FOR_VALVE_TIME_S` and `SERVER_STATE_FETCH_INTERVAL_S`, which nothing uses. Fix the "damand" typo on the status page.
 14. Delete the old `sd-card-rebuild` branch, locally and on GitHub. It is already merged into master.
+
+### 7. Follow-ups found along the way
+
+15. **Watchdog on the house server for the Pi going silent.** The Pi can't report its own power cut, hang or Wi-Fi loss. The Pi would check in regularly, and HomeServer would alert if it stops.
+16. **Keep `/device_fault` faults outstanding until cleared** (HomeServer). The endpoint forgets a fault after an hour, so the "cleared" message for a longer fault is dropped. Apply the one-hour limit to repeats only.
+17. **More checks from the valve board:**
+    - a valve reporting open after it was told to close (stuck valve or switch);
+    - the boiler asked to burn with no `oil_flowing`.
+18. **Decide what hot-water boost should do.** `hot_water_boost_requested` isn't used, so boost does nothing while the tank is between 45 and 47 °C.

@@ -46,15 +46,16 @@ class Relay:
         self.set_value(RelayIs.OFF)
 
     def set_value(self,value):
-        if value == RelayIs.OFF:
-            self.output.off()
-            self.is_on=False
-            logging.info(f">>>>>>> Switched: {self.name} off")
-
-        else:
+        # The pin is driven every call (re-asserting is harmless), but only actual changes
+        # are logged: the control loop calls this every 7 s, and each log line is an SD card write
+        turn_on=value!=RelayIs.OFF
+        if turn_on:
             self.output.on()
-            self.is_on=True
-            logging.info(f">>>>> Switched {self.name} on")
+        else:
+            self.output.off()
+        if turn_on!=self.is_on:
+            logging.info(f">>>>> Switched {self.name} {'on' if turn_on else 'off'}")
+        self.is_on=turn_on
 
     def __str__(self):
         return f"Relay {self.name} = {self.is_on}"
