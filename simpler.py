@@ -176,8 +176,10 @@ class MainState(threading.Thread):
         super().__init__(daemon=True)
         self.name="HeatingPiMainThread"
         self.daemon=True
-        self.heating=SimpleState(["OFF","OPENING_VALVE","HEATING"],"OFF")
-        self.hot_water=SimpleState(["OFF","OPENING_VALVE","HEATING"],"OFF")   
+        # OVERRUN: demand has ended and the boiler request is off, but the pump keeps running
+        # (valve still open) for PUMP_OVERRUN_MINS to carry the leftover heat out of the boiler
+        self.heating=SimpleState(["OFF","OPENING_VALVE","HEATING","OVERRUN"],"OFF")
+        self.hot_water=SimpleState(["OFF","OPENING_VALVE","HEATING","OVERRUN"],"OFF")
         self.last_good_server_state:SysHeatState|None=None
         self.last_good_server_mono=0.0 # time.monotonic() of last_good_server_state
         self.valve_temp_states=valves_and_temps.ValveTempState.new_blank() # Continuously updates by the thread below by serial monitoring
@@ -231,7 +233,9 @@ class MainState(threading.Thread):
         server_state=self._server_state_with_grace(fetched)
 
         # Calculate if we want to heat water (includes the over-temperature and stale-reading cutoffs)
-        heat_water=hot_water_wanted(server_state,heating_now=str(self.hot_water)!="OFF")
+        heat_water=hot_water_wanted(server_state,heating_now=str(self.hot_water) in ("OPENING_VALVE","HEATING"))
+        # An over-hot tank stops at once: no overrun pushing more heat into it
+        tank_overheated=server_state.hot_water_temperature>=settings.HOT_WATER_SHUTDOWN_TEMPERATURE
 
         # Calculate if we want to heat radiators
         heat_radiators=server_state.heating_currently_on
@@ -290,15 +294,31 @@ class MainState(threading.Thread):
                         relays.hot_water_pump.on()
                         self.hot_water.change_state("HEATING")
 
+                case "OVERRUN":
+                    # Demand back during the overrun: valve and pump are still on
+                    logging.info("Hotter water demanded again during pump overrun, back to heating")
+                    self.hot_water.change_state("HEATING")
+
 
         else:
             match self.hot_water:
-                case "HEATING":
-                    # We need to switch off the heating
+                case "HEATING" if tank_overheated:
                     relays.hot_water_valve.off()
                     relays.hot_water_pump.off()
                     self.hot_water.change_state("OFF")
-                    
+                    logging.info("Hot water stopped at once (tank over-temperature, no overrun)")
+
+                case "HEATING":
+                    # Boiler request goes off below; keep the pump going to carry the heat away
+                    self.hot_water.change_state("OVERRUN")
+                    logging.info(f"Hot water stopped, pump overrun for {settings.PUMP_OVERRUN_MINS} min")
+
+                case "OVERRUN":
+                    if tank_overheated or self.hot_water.mins_since_change()>=settings.PUMP_OVERRUN_MINS:
+                        relays.hot_water_valve.off()
+                        relays.hot_water_pump.off()
+                        self.hot_water.change_state("OFF")
+                        logging.info("Hot water pump overrun finished")
 
                 case "OPENING_VALVE":
                     # We want the heating to stop, so kill it
@@ -332,17 +352,27 @@ class MainState(threading.Thread):
                                           f"pump started anyway. Check the valve motor and its switch")
                         relays.heating_pump.on()
                         self.heating.change_state("HEATING")
-                    
+
+                case "OVERRUN":
+                    # Demand back during the overrun: valve and pump are still on
+                    logging.info("Heating demanded again during pump overrun, back to heating")
+                    self.heating.change_state("HEATING")
+
 
         else:
             match self.heating:
                 case "HEATING":
-                    # We need to switch off the heating
-                    relays.heating_valve.off()
-                    relays.heating_pump.off()
-                    self.heating.change_state("OFF")
-                    logging.info("heating stopped")
-                    
+                    # Boiler request goes off below; keep the pump going to carry the heat away
+                    self.heating.change_state("OVERRUN")
+                    logging.info(f"Heating stopped, pump overrun for {settings.PUMP_OVERRUN_MINS} min")
+
+                case "OVERRUN":
+                    if self.heating.mins_since_change()>=settings.PUMP_OVERRUN_MINS:
+                        relays.heating_valve.off()
+                        relays.heating_pump.off()
+                        self.heating.change_state("OFF")
+                        logging.info("Heating pump overrun finished")
+
 
                 case "OPENING_VALVE":
                     # We want the heating to stop, so kill it

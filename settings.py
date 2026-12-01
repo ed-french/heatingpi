@@ -29,6 +29,9 @@ VALVE_DATA_MAX_AGE_S=30 # Valve/temp board readings older than this are ignored 
 
 VALVE_OPEN_TIMEOUT_MINS=3.0 # If a zone valve hasn't acknowledged opening by then, assume it has and start the pump
 
+PUMP_OVERRUN_MINS=2.0 # After a circuit stops heating, its pump keeps running (valve still open) this long
+                       # to carry the leftover heat out of the boiler. Not for an over-temperature tank.
+
 FAKE_WAIT_FOR_VALVE_TIME_S=10
 
 # Problem notifications via the house server's /device_fault endpoint (Telegram). Empty = log only.
