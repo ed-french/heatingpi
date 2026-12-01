@@ -103,8 +103,9 @@ def tank_reading_ok(server_state:SysHeatState)->bool:
     # A small negative age is clock jitter; a large one means the timestamp can't be trusted
     return -2<=server_state.hot_water_temp_age_mins()<=settings.HOT_WATER_TEMP_MAX_AGE_MINS
 
-def hot_water_wanted(server_state:SysHeatState)->bool:
-    """Whether to heat the tank. The safety checks come first and override the server."""
+def hot_water_wanted(server_state:SysHeatState,*,heating_now:bool)->bool:
+    """Whether to heat the tank. The safety checks come first and override the server.
+    heating_now: the tank is already being heated (valve opening or pump running)."""
     temp=server_state.hot_water_temperature
     if temp>=settings.HOT_WATER_SHUTDOWN_TEMPERATURE:
         logging.error(f"Tank at {temp}C, at/above the {settings.HOT_WATER_SHUTDOWN_TEMPERATURE}C shutdown "
@@ -116,7 +117,11 @@ def hot_water_wanted(server_state:SysHeatState)->bool:
         logging.warning(f"Tank reading is {server_state.hot_water_temp_age_mins():.1f} min old "
                         f"(limit {settings.HOT_WATER_TEMP_MAX_AGE_MINS}): not heating hot water")
         return False
-    return temp<settings.HOT_WATER_OFF_TEMPERATURE
+    # Hysteresis: start below the ON temperature, then keep going until the OFF temperature,
+    # so the tank isn't switched on and off around a single temperature
+    if heating_now:
+        return temp<settings.HOT_WATER_OFF_TEMPERATURE
+    return temp<settings.HOT_WATER_ON_TEMPERATURE
 
 def update_server_alerts(server_state:SysHeatState)->None:
     """Notifications for the house server and the tank reading it passes on."""
@@ -206,7 +211,7 @@ class MainState(threading.Thread):
         update_server_alerts(server_state)
 
         # Calculate if we want to heat water (includes the over-temperature and stale-reading cutoffs)
-        heat_water=hot_water_wanted(server_state)
+        heat_water=hot_water_wanted(server_state,heating_now=str(self.hot_water)!="OFF")
 
         # Calculate if we want to heat radiators
         heat_radiators=server_state.heating_currently_on

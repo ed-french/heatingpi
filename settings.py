@@ -6,8 +6,8 @@ HOT_WATER_SHUTDOWN_TEMPERATURE=64 # Tank at/above this: hot water forced off wha
 
 HOT_WATER_TEMP_MAX_AGE_MINS=20 # Tank reading older than this (by the server's clock): don't heat hot water
 
-HOT_WATER_OFF_TEMPERATURE=47 # if it's above this the hot water will stop heating
-HOT_WATER_ON_TEMPERATURE=45 # If it falls below this the hot water will heat
+HOT_WATER_OFF_TEMPERATURE=47 # Once heating, the tank is heated until it reaches this
+HOT_WATER_ON_TEMPERATURE=45 # Heating only starts when the tank is below this
 if HOT_WATER_OFF_TEMPERATURE-HOT_WATER_ON_TEMPERATURE<1.9:
     raise ValueError(f"{HOT_WATER_OFF_TEMPERATURE=} must always be 2degC above {HOT_WATER_ON_TEMPERATURE} for stability")
 
