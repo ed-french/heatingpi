@@ -15,7 +15,10 @@ if HOT_WATER_OFF_TEMPERATURE-HOT_WATER_ON_TEMPERATURE<1.9:
 
 SERVER_STATE_FETCH_INTERVAL_S=100
 
-SERVER_REQUEST_TIMEOUT_S=10 # Give up on the house server after this; treated as "everything off"
+SERVER_REQUEST_TIMEOUT_S=10 # Give up on a single request to the house server after this
+
+SERVER_FAILURE_GRACE_S=60 # Keep acting on the last good server state for this long after fetches start failing,
+                          # so one blip doesn't cycle the valves and pumps; after that, "everything off"
 
 VALVE_BOARD_ENABLED=True # ESP32 valve/temp board on /dev/ttyACM0. Opening its port used to reset the whole
                          # Pi while the one-wire temperature sensors were connected (and on the Trixie

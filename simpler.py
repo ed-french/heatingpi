@@ -178,6 +178,8 @@ class MainState(threading.Thread):
         self.daemon=True
         self.heating=SimpleState(["OFF","OPENING_VALVE","HEATING"],"OFF")
         self.hot_water=SimpleState(["OFF","OPENING_VALVE","HEATING"],"OFF")   
+        self.last_good_server_state:SysHeatState|None=None
+        self.last_good_server_mono=0.0 # time.monotonic() of last_good_server_state
         self.valve_temp_states=valves_and_temps.ValveTempState.new_blank() # Continuously updates by the thread below by serial monitoring
         self.valve_temp_thread=valves_and_temps.ValvesTemps(self.valve_temp_states)
         if settings.VALVE_BOARD_ENABLED:
@@ -205,10 +207,28 @@ class MainState(threading.Thread):
             logging.exception("Control loop failed")
             fail_safe_exit(f"control loop failed: {type(e).__name__}: {e}")
 
+    def _server_state_with_grace(self,fetched:SysHeatState)->SysHeatState:
+        """Ride out a brief server failure: keep using the last good state for up to
+        SERVER_FAILURE_GRACE_S, then fall back to the "everything off" stand-in."""
+        now=time.monotonic()
+        if fetched.fetch_error is None:
+            self.last_good_server_state=fetched
+            self.last_good_server_mono=now
+            return fetched
+        if self.last_good_server_state is not None:
+            age_s=now-self.last_good_server_mono
+            if age_s<=settings.SERVER_FAILURE_GRACE_S:
+                logging.warning(f"Server fetch failed; keeping the last good state from {age_s:.0f}s ago "
+                                f"(everything off after {settings.SERVER_FAILURE_GRACE_S}s)")
+                return self.last_good_server_state
+            logging.error(f"No good server state for {age_s:.0f}s: everything off until the server is back")
+        return fetched
+
     def control_pass(self):
         # Fetch requirements from server
-        server_state:SysHeatState=get_main_system_state(settings.URL_TO_FETCH_SYSTEM_STATE)
-        update_server_alerts(server_state)
+        fetched:SysHeatState=get_main_system_state(settings.URL_TO_FETCH_SYSTEM_STATE)
+        update_server_alerts(fetched) # alerts see the real result, not the stand-in below
+        server_state=self._server_state_with_grace(fetched)
 
         # Calculate if we want to heat water (includes the over-temperature and stale-reading cutoffs)
         heat_water=hot_water_wanted(server_state,heating_now=str(self.hot_water)!="OFF")
