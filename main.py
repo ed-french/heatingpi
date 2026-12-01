@@ -42,4 +42,4 @@ if __name__=="__main__":
     try:
         app.run(host="0.0.0.0",port=8181)
     finally:
-        simpler.fail_safe_exit()
+        simpler.fail_safe_exit("status web server stopped")

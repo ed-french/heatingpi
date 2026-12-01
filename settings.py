@@ -27,3 +27,10 @@ VALVE_DATA_MAX_AGE_S=30 # Valve/temp board readings older than this are ignored 
 VALVE_OPEN_TIMEOUT_MINS=3.0 # If a zone valve hasn't acknowledged opening by then, assume it has and start the pump
 
 FAKE_WAIT_FOR_VALVE_TIME_S=10
+
+# Problem notifications via the house server's /device_fault endpoint (Telegram). Empty = log only.
+NOTIFY_URL="http://192.168.1.125/device_fault"
+ALERT_REMIND_HOURS=12            # repeat a still-active problem this often
+SERVER_UNREACHABLE_ALERT_MINS=5  # house server failing this long before it's reported
+VALVE_DATA_ALERT_MINS=2          # no valve-board data this long before it's reported
+POWER_CHECK_INTERVAL_MINS=5      # how often to check the Pi for under-voltage

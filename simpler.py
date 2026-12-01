@@ -5,6 +5,8 @@ if __name__=="__main__":
 
 import relays
 import settings
+import notifier
+from notifier import alerts
 from dataclasses import dataclass
 import valves_and_temps
 import datetime
@@ -16,14 +18,18 @@ import os
 import threading
 
 
-def fail_safe_exit():
+def fail_safe_exit(reason:str="unknown"):
     """Switch every relay off and kill the whole process (systemd restarts it).
     os._exit is used so a stuck non-daemon thread can't keep a broken process alive."""
     try:
         relays.Relay.reset_all()
     except BaseException:
         logging.exception("Failed to reset relays during fail-safe exit")
-    logging.critical("Fail-safe exit: all relays off, exiting so systemd restarts the service")
+    logging.critical(f"Fail-safe exit ({reason}): all relays off, exiting so systemd restarts the service")
+    try:
+        notifier.report_fail_safe_exit(reason) # relays are already off; this waits at most a few seconds
+    except BaseException:
+        logging.exception("Failed to send fail-safe notification")
     os._exit(1)
 
 def _local_naive(dt:datetime.datetime)->datetime.datetime:
@@ -53,6 +59,7 @@ class SysHeatState:
     hot_water_last_temp_dt:datetime.datetime
     hot_water_boost_requested:datetime.datetime
     server_time:datetime.datetime # server's clock when it answered, naive local
+    fetch_error:str|None=None # set when the fetch failed and this is the "everything off" stand-in
 
     @classmethod
     def from_JSON(cls,jsondict,server_time:datetime.datetime):
@@ -88,8 +95,13 @@ def get_main_system_state(url)->SysHeatState:
         logging.error(f"Failed to fetch system state from {url}, assuming everything off: {e}")
         now=datetime.datetime.now()
         hour_ago=now-datetime.timedelta(hours=1)
-        shs=SysHeatState(False,False,now,-100.0,hour_ago,hour_ago,now)
+        shs=SysHeatState(False,False,now,-100.0,hour_ago,hour_ago,now,fetch_error=f"{type(e).__name__}: {e}")
     return shs
+
+def tank_reading_ok(server_state:SysHeatState)->bool:
+    """The tank reading is recent enough to act on (by the server's clock)."""
+    # A small negative age is clock jitter; a large one means the timestamp can't be trusted
+    return -2<=server_state.hot_water_temp_age_mins()<=settings.HOT_WATER_TEMP_MAX_AGE_MINS
 
 def hot_water_wanted(server_state:SysHeatState)->bool:
     """Whether to heat the tank. The safety checks come first and override the server."""
@@ -100,13 +112,32 @@ def hot_water_wanted(server_state:SysHeatState)->bool:
         return False
     if not server_state.hot_water_currently_on:
         return False
-    age_mins=server_state.hot_water_temp_age_mins()
-    # A small negative age is clock jitter; a large one means the timestamp can't be trusted
-    if not -2<=age_mins<=settings.HOT_WATER_TEMP_MAX_AGE_MINS:
-        logging.warning(f"Tank reading is {age_mins:.1f} min old (limit {settings.HOT_WATER_TEMP_MAX_AGE_MINS}): "
-                        f"not heating hot water")
+    if not tank_reading_ok(server_state):
+        logging.warning(f"Tank reading is {server_state.hot_water_temp_age_mins():.1f} min old "
+                        f"(limit {settings.HOT_WATER_TEMP_MAX_AGE_MINS}): not heating hot water")
         return False
     return temp<settings.HOT_WATER_OFF_TEMPERATURE
+
+def update_server_alerts(server_state:SysHeatState)->None:
+    """Notifications for the house server and the tank reading it passes on."""
+    alerts.update("server",server_state.fetch_error is not None,
+                  f"Can't get heating/hot water demand from the house server "
+                  f"({server_state.fetch_error}): heating and hot water are OFF until it's back",
+                  raise_after_s=settings.SERVER_UNREACHABLE_ALERT_MINS*60,
+                  clear_text="House server reachable again")
+    if server_state.fetch_error is not None:
+        return # the stand-in state says nothing about the tank; leave those alerts as they are
+    temp=server_state.hot_water_temperature
+    alerts.update("tank-hot",temp>=settings.HOT_WATER_SHUTDOWN_TEMPERATURE,
+                  f"Hot water tank at {temp}C, at/above the {settings.HOT_WATER_SHUTDOWN_TEMPERATURE}C shutdown "
+                  f"temperature: hot water forced off. Is the hot water valve stuck open or passing?",
+                  clear_text=f"Hot water tank back below {settings.HOT_WATER_SHUTDOWN_TEMPERATURE}C")
+    # Only matters while hot water is wanted
+    stale=server_state.hot_water_currently_on and not tank_reading_ok(server_state)
+    alerts.update("tank-reading",stale,
+                  f"Hot water tank reading is {server_state.hot_water_temp_age_mins():.0f} min old "
+                  f"(limit {settings.HOT_WATER_TEMP_MAX_AGE_MINS}): hot water not heating. Check the tank sensor",
+                  clear_text="Hot water tank reading up to date again (or hot water no longer wanted)")
 
 class SimpleState:
     def __init__(self,valid_states,starting_state):
@@ -155,18 +186,24 @@ class MainState(threading.Thread):
         # If anything unexpected goes wrong, or the serial thread dies, we can no longer
         # trust our state: switch every relay off and exit so systemd restarts us cleanly.
         try:
+            notifier.report_startup()
+            next_power_check=0.0
             while True:
                 if settings.VALVE_BOARD_ENABLED and not self.valve_temp_thread.is_alive():
                     raise RuntimeError("Valve/temperature serial thread has died")
                 self.control_pass()
+                if time.monotonic()>=next_power_check:
+                    notifier.check_undervoltage()
+                    next_power_check=time.monotonic()+settings.POWER_CHECK_INTERVAL_MINS*60
                 time.sleep(7)
-        except BaseException:
+        except BaseException as e:
             logging.exception("Control loop failed")
-            fail_safe_exit()
+            fail_safe_exit(f"control loop failed: {type(e).__name__}: {e}")
 
     def control_pass(self):
         # Fetch requirements from server
         server_state:SysHeatState=get_main_system_state(settings.URL_TO_FETCH_SYSTEM_STATE)
+        update_server_alerts(server_state)
 
         # Calculate if we want to heat water (includes the over-temperature and stale-reading cutoffs)
         heat_water=hot_water_wanted(server_state)
@@ -187,8 +224,20 @@ class MainState(threading.Thread):
             logging.info(f"Valves and temps: {self.valve_temp_states}")
         else:
             logging.warning(f"Valve/temp data is stale ({valve_data_age_s:.0f}s old), ignoring valve-open flags: {self.valve_temp_states}")
+        if settings.VALVE_BOARD_ENABLED:
+            age="none received since start" if valve_data_age_s==float("inf") else f"last data {valve_data_age_s/60:.0f} min ago"
+            alerts.update("valve-board",not valve_data_fresh,
+                          f"No data from the valve board on the Pi's USB ({age}): pumps will start "
+                          f"{settings.VALVE_OPEN_TIMEOUT_MINS} min after their valve is told to open, without confirmation",
+                          raise_after_s=settings.VALVE_DATA_ALERT_MINS*60,
+                          clear_text="Valve board data arriving again")
         hw_valve_open=valve_data_fresh and bool(self.valve_temp_states.hw_valve_open)
         rad_valve_open=valve_data_fresh and bool(self.valve_temp_states.rad_valve_open)
+        # A valve confirming it's open clears any earlier "didn't confirm" problem for it
+        if hw_valve_open:
+            alerts.update("hw-valve",False,clear_text="Hot water valve confirmed open")
+        if rad_valve_open:
+            alerts.update("heating-valve",False,clear_text="Heating valve confirmed open")
 
         # Update the hw_state
         if heat_water:
@@ -209,6 +258,10 @@ class MainState(threading.Thread):
                     elif self.hot_water.mins_since_change()>settings.VALVE_OPEN_TIMEOUT_MINS:
                         # Valve never acknowledged opening - assume it has and run the pump anyway
                         logging.error(f"\n{'='*60}\nHot water valve failed to acknowledge opening in {settings.VALVE_OPEN_TIMEOUT_MINS} minutes, turning pump on anyway!\n{'='*60}\n")
+                        if valve_data_fresh: # if the board is silent, that's already its own alert
+                            alerts.update("hw-valve",True,
+                                          f"Hot water valve didn't confirm it opened within {settings.VALVE_OPEN_TIMEOUT_MINS} min; "
+                                          f"pump started anyway. Check the valve motor and its switch")
                         relays.hot_water_pump.on()
                         self.hot_water.change_state("HEATING")
 
@@ -248,6 +301,10 @@ class MainState(threading.Thread):
                     elif self.heating.mins_since_change()>settings.VALVE_OPEN_TIMEOUT_MINS:
                         # Valve never acknowledged opening - assume it has and run the pump anyway
                         logging.error(f"\n{'='*60}\nHeating valve failed to acknowledge opening in {settings.VALVE_OPEN_TIMEOUT_MINS} minutes, turning pump on anyway!\n{'='*60}\n")
+                        if valve_data_fresh: # if the board is silent, that's already its own alert
+                            alerts.update("heating-valve",True,
+                                          f"Heating valve didn't confirm it opened within {settings.VALVE_OPEN_TIMEOUT_MINS} min; "
+                                          f"pump started anyway. Check the valve motor and its switch")
                         relays.heating_pump.on()
                         self.heating.change_state("HEATING")
                     
@@ -285,7 +342,9 @@ class MainState(threading.Thread):
         return f"{self.valve_temp_states} ({self.valve_temp_thread.data_age_s():.0f}s old)"
 
     def __str__(self):
-        return f"""Heating:
+        problems="".join(f"\n            - {p}" for p in alerts.active()) or " none"
+        return f"""Problems:{problems}
+Heating:
         Radiators demand: {self.heating}
         Hotter water damand: {self.hot_water}
         Valve temps: {self._valve_temps_str()}
