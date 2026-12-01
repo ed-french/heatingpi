@@ -13,9 +13,81 @@ Raspberry Pi controller for the oil boiler, the heating and hot-water zone valve
 | `simpler.py` | The control loop / state machine |
 | `relays.py` | Relay → GPIO pin mapping |
 | `valves_and_temps.py` | Serial reader for the valve/temperature board |
-| `settings.py` | Server URL and hot-water thresholds |
+| `notifier.py` | Fault notifications to the house server's `/device_fault` endpoint (Telegram) |
+| `settings.py` | Server URL, temperatures, timeouts and notification settings |
 | `force_just_heat.py`, `force_heat_and_water.py` | Manual override scripts. **Stop the service first.** |
 | `deploy/` | systemd unit and the fresh-SD-card setup script |
+
+## How it works
+
+In the diagrams, **N1** to **N9** mark where a fault notification is sent; the numbers match the [notifications table](#notifications).
+
+### Each circuit (hot water and radiators)
+
+Hot water and radiators each run their own copy of this state machine:
+
+```mermaid
+stateDiagram-v2
+    [*] --> OFF
+    OFF --> OPENING_VALVE: demand starts, valve on
+    OPENING_VALVE --> OFF: demand ends, valve off at once
+    OPENING_VALVE --> HEATING: valve confirms open, pump on (clears N8)
+    OPENING_VALVE --> HEATING: no confirmation in 3 min, pump on anyway (N8)
+    HEATING --> OVERRUN: demand ends, boiler off, pump keeps going
+    OVERRUN --> HEATING: demand back
+    OVERRUN --> OFF: 2 min done, or tank ≥ 64 °C (hot water)
+    HEATING --> OFF: tank ≥ 64 °C, hot water only, no overrun (N5)
+```
+
+| State | Valve | Pump | Boiler request |
+|---|---|---|---|
+| `OFF` | off | off | — |
+| `OPENING_VALVE` | **on** | off | — |
+| `HEATING` | **on** | **on** | **on** |
+| `OVERRUN` | **on** | **on** | off |
+
+The boiler request is on while either circuit is in `HEATING` with demand. If one circuit overruns while the other is still heating, the boiler keeps burning for the other one. A fail-safe exit (N3) switches every relay off, whatever the state.
+
+### Service lifecycle
+
+```mermaid
+flowchart LR
+    start[systemd starts the service] --> report["Startup report<br>N1 reboot / N2 restart"]
+    report --> loop["Control loop every 7 s<br>power check every 5 min (N9)"]
+    loop -- "crash, serial thread died,<br>web server stopped" --> fs["Fail-safe exit<br>all relays off (N3)"]
+    fs -. "systemd restarts it after 10 s" .-> start
+```
+
+### Each control pass
+
+```mermaid
+flowchart LR
+    fetch[Fetch demand from<br>house server] --> grace["On failure: last good state<br>for 60 s, then all off (N4)"]
+    grace --> hw["Hot water demand<br>≥ 64 °C (N5) or old reading (N6): off<br>otherwise the 45–47 °C band"]
+    hw --> circ["Circuit state machines<br>(N8 valve timeout)"]
+    board[Valve board<br>USB serial] --> fresh["Data under 30 s old? (N7)"]
+    fresh -- "valve-open flags,<br>ignored when stale" --> circ
+```
+
+Radiator demand goes straight from the server to the circuit. Only hot water has the extra checks.
+
+### Notifications
+
+Faults go to the house server's `/device_fault` endpoint, which passes them on by Telegram. Each fault is sent once, with a reminder every 12 hours while it lasts, and an "ok" when it clears. Each kind of fault uses its own device name, because the server's "ok" clears every fault for a device name. If `NOTIFY_URL` is empty in `settings.py`, faults are only logged.
+
+| # | Condition | Device name | Sent | Cleared | Not sent when |
+|---|---|---|---|---|---|
+| N1 | Pi rebooted (deliberate, power cut, brownout or crash) | `heatingpi` | Service starts within 10 min of boot | No "ok" | — |
+| N2 | Running again after a service restart | `heatingpi` (ok) | Service starts more than 10 min after boot | This is the "ok" for N3 | The server passes it on only if a fail-safe fault is outstanding, so manual restarts are silent |
+| N3 | Fail-safe exit, with the error | `heatingpi` | Immediately, before the exit (5 s limit) | By N2 on restart | The server is unreachable at that moment |
+| N4 | House server unreachable or bad reply | `heatingpi-server` | After 5 min of failures | When a fetch succeeds (says how long) | Outage longer than about 17 min: the alert goes to the same server and its retries run out |
+| N5 | Tank at or above 64 °C | `heatingpi-tank-hot` | Immediately | Tank back below 64 °C | — |
+| N6 | Tank reading older than 20 min | `heatingpi-tank-reading` | Immediately | Reading fresh again, or hot water no longer wanted | Hot water isn't wanted |
+| N7 | No data from the valve board | `heatingpi-valve-board` | After 2 min | Data arriving again | Board disabled in settings |
+| N8 | Valve didn't confirm it opened; pump started anyway | `heatingpi-hw-valve`, `heatingpi-heating-valve` | At the 3 min timeout | Next time that valve confirms open | Board data stale (N7 covers it), or board disabled |
+| N9 | Pi under-voltage since boot | `heatingpi-power` | Within 5 min | Only by a reboot (the flag is sticky) | — |
+
+Not reported yet: the Pi dying silently, "cleared" messages for faults lasting more than an hour, and a stuck valve or no oil flow. See to-do items 15–17.
 
 ## Setting up a new SD card
 
