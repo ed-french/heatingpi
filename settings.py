@@ -15,9 +15,10 @@ SERVER_STATE_FETCH_INTERVAL_S=100
 
 SERVER_REQUEST_TIMEOUT_S=10 # Give up on the house server after this; treated as "everything off"
 
-VALVE_BOARD_ENABLED=False # ESP32 valve/temp board on /dev/ttyACM0. Disabled because opening its serial
-                          # port resets the Pi on the Trixie build. When False the port is never opened
-                          # and pumps start after VALVE_OPEN_TIMEOUT_MINS instead of on valve confirmation.
+VALVE_BOARD_ENABLED=True # ESP32 valve/temp board on /dev/ttyACM0. Opening its port used to reset the whole
+                         # Pi while the one-wire temperature sensors were connected (and on the Trixie
+                         # kernel); fine on Bookworm 2024-11-19 (kernel 6.6, held) with sensors unplugged.
+                         # Set False to never open the port: pumps then start after VALVE_OPEN_TIMEOUT_MINS.
 
 VALVE_DATA_MAX_AGE_S=30 # Valve/temp board readings older than this are ignored (board sends every few seconds)
 
