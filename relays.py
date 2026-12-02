@@ -12,8 +12,6 @@ class RelayIs(Enum):
     ON = 1
 
 
-
-
 class Relay:
     pin_mapping={1:37,
                  2:35,
@@ -28,7 +26,6 @@ class Relay:
     def __init__(self,name:str,relay_number:int,initial_state=RelayIs.OFF):
 
 
-
         self.name=name
         self.is_on:bool=False
         self.pin=self.pin_mapping[relay_number]
@@ -36,7 +33,7 @@ class Relay:
         self.set_value(initial_state)
         self.initial_state=initial_state
 
-        
+
         Relay.instances.append(self)
 
     def on(self):
@@ -64,10 +61,6 @@ class Relay:
     def reset_all(cls):
         for rel in cls.instances:
             rel.set_value(rel.initial_state)
-
-
-
-
 
 
 boiler_heat_req=Relay("boiler_heat_req",1)
@@ -102,9 +95,3 @@ if __name__=="__main__":
     print("Finished, resetting all to off...")
 
     Relay.reset_all()
-
-
-
-
-
-

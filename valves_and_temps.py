@@ -28,31 +28,21 @@ class ValveTempState:
     @classmethod
     def new_blank(cls):
         return cls(-10,-10,-10,-10,False,False,False)
-    
+
     def update(self,**new_vals):
         for key,val in new_vals.items():
             setattr(self,key,val)
 
-    def get_hw_valve_open(self):
-        return self.hw_valve_open
-    
-    def get_rad_valve_open(self):
-        return self.rad_valve_open
-
 class ValvesTemps(threading.Thread):
     def __init__(self,shared_state:ValveTempState):
         super().__init__()
-        self.name="ValvesTempsDaaemon"
+        self.name="ValvesTempsDaemon"
         self.state:ValveTempState=shared_state
         self.last_reading_time:float|None=None # time.monotonic() of last good line
         self.stopped=False
         self.stop_requested=False
 
 
-
-    def get_live_state(self):
-        return self.state
-    
     def stop(self):
         self.stop_requested=True
         timeout=time.time()+10 # 10 second timeout on blocking shutdown
@@ -64,8 +54,6 @@ class ValvesTemps(threading.Thread):
                 logging.info("ValvesTemps closed properly")
                 return
             time.sleep(0.5)
-
-
 
 
     def data_age_s(self)->float:
@@ -112,7 +100,6 @@ class ValvesTemps(threading.Thread):
             logging.warning(f"Ignoring bad line from valve/temp board: {line[:80]!r} ({e})")
 
 
-
 if __name__=="__main__":
     print("Starting")
     shared_state=ValveTempState.new_blank()
@@ -121,5 +108,3 @@ if __name__=="__main__":
     while True:
         print(shared_state)
         time.sleep(2)
-
-

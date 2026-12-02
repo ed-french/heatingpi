@@ -5,7 +5,7 @@ if __name__=="__main__":
                         datefmt="%Y-%m-%d %H:%M:%S")
 
 
-from flask import Flask, request
+from flask import Flask
 
 import simpler
 
@@ -25,15 +25,6 @@ def index():
         mimetype="text/plain"
     )
     return response
-
-
-
-
-
-
-
-
-
 
 
 if __name__=="__main__":

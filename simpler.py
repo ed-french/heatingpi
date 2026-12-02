@@ -78,7 +78,6 @@ class SysHeatState:
         return (self.server_time-self.hot_water_last_temp_dt).total_seconds()/60.0
 
 
-
 def get_main_system_state(url)->SysHeatState:
     try:
         r=requests.get(url,timeout=settings.SERVER_REQUEST_TIMEOUT_S)
@@ -175,7 +174,6 @@ class MainState(threading.Thread):
     def __init__(self):
         super().__init__(daemon=True)
         self.name="HeatingPiMainThread"
-        self.daemon=True
         # OVERRUN: demand has ended and the boiler request is off, but the pump keeps running
         # (valve still open) for PUMP_OVERRUN_MINS to carry the leftover heat out of the boiler
         self.heating=SimpleState(["OFF","OPENING_VALVE","HEATING","OVERRUN"],"OFF")
@@ -187,7 +185,7 @@ class MainState(threading.Thread):
         if settings.VALVE_BOARD_ENABLED:
             self.valve_temp_thread.start()
         else:
-            # Never open the serial port: on the current build doing so resets the whole Pi
+            # Never open the serial port (see VALVE_BOARD_ENABLED in settings.py)
             logging.warning(f"Valve/temp board DISABLED in settings: pumps will start after the "
                             f"{settings.VALVE_OPEN_TIMEOUT_MINS} min valve-open timeout instead of on valve confirmation")
 
@@ -276,7 +274,7 @@ class MainState(threading.Thread):
                     relays.hot_water_valve.on()
                     logging.info("Hotter water demanded, starting to open valve")
                     self.hot_water.change_state("OPENING_VALVE")
-                    
+
 
                 case "OPENING_VALVE":
                     # is the valve open
@@ -325,7 +323,7 @@ class MainState(threading.Thread):
                     relays.hot_water_valve.off()
                     relays.hot_water_pump.off()
                     self.hot_water.change_state("OFF")
-                    
+
 
         # Update the heating state
         if heat_radiators:
@@ -335,7 +333,7 @@ class MainState(threading.Thread):
                     relays.heating_valve.on()
                     self.heating.change_state("OPENING_VALVE")
                     logging.info(f"started opening heating valve\n\t because:\n\t\t{heat_radiators=}, {self.heating=}" )
-                    
+
 
                 case "OPENING_VALVE":
                     # is the valve open
@@ -380,7 +378,7 @@ class MainState(threading.Thread):
                     relays.heating_pump.off()
                     self.heating.change_state("OFF")
                     logging.info("Heating stopped early")
-                    
+
         # Calculate if boiler should be burning
 
         boiler_required= (heat_water and self.hot_water=="HEATING") or (heat_radiators and self.heating=="HEATING")
@@ -388,8 +386,6 @@ class MainState(threading.Thread):
             relays.boiler_heat_req.on()
         else:
             relays.boiler_heat_req.off()
-
-        logging.info("\n\n")
 
     def _valve_temps_str(self)->str:
         if not settings.VALVE_BOARD_ENABLED:
@@ -401,9 +397,9 @@ class MainState(threading.Thread):
         return f"""Problems:{problems}
 Heating:
         Radiators demand: {self.heating}
-        Hotter water damand: {self.hot_water}
+        Hot water demand: {self.hot_water}
         Valve temps: {self._valve_temps_str()}
-        Relays: 
+        Relays:
             HW valve {relays.hot_water_valve}
             HW pump {relays.hot_water_pump}
             Heating valve {relays.heating_valve}
@@ -411,13 +407,8 @@ Heating:
             Boiler heat req {relays.boiler_heat_req}"""
 
 
-
 if __name__=="__main__":
     t=MainState()
     t.start()
     while True:
         time.sleep(60)
-
-
-                    
-

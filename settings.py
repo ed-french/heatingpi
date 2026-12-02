@@ -9,11 +9,8 @@ HOT_WATER_TEMP_MAX_AGE_MINS=20 # Tank reading older than this (by the server's c
 HOT_WATER_OFF_TEMPERATURE=47 # Once heating, the tank is heated until it reaches this
 HOT_WATER_ON_TEMPERATURE=45 # Heating only starts when the tank is below this
 if HOT_WATER_OFF_TEMPERATURE-HOT_WATER_ON_TEMPERATURE<1.9:
-    raise ValueError(f"{HOT_WATER_OFF_TEMPERATURE=} must always be 2degC above {HOT_WATER_ON_TEMPERATURE} for stability")
+    raise ValueError(f"{HOT_WATER_OFF_TEMPERATURE=} must be about 2C above {HOT_WATER_ON_TEMPERATURE=} for stability")
 
-
-
-SERVER_STATE_FETCH_INTERVAL_S=100
 
 SERVER_REQUEST_TIMEOUT_S=10 # Give up on a single request to the house server after this
 
@@ -31,8 +28,6 @@ VALVE_OPEN_TIMEOUT_MINS=3.0 # If a zone valve hasn't acknowledged opening by the
 
 PUMP_OVERRUN_MINS=2.0 # After a circuit stops heating, its pump keeps running (valve still open) this long
                        # to carry the leftover heat out of the boiler. Not for an over-temperature tank.
-
-FAKE_WAIT_FOR_VALVE_TIME_S=10
 
 # Problem notifications via the house server's /device_fault endpoint (Telegram). Empty = log only.
 NOTIFY_URL="http://192.168.1.125/device_fault"

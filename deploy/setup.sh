@@ -9,7 +9,14 @@ USER_NAME="$(id -un)"
 
 echo "==> Repo: $REPO_DIR  User: $USER_NAME"
 
-# uv segfaults on the Pi 3, so the Pi uses the system Python (3.13 on Trixie)
+echo "==> Holding the kernel at 6.6"
+# On newer kernels, opening the valve board's serial port reset the Pi. Holding these packages
+# stops apt upgrade from moving off the 6.6 kernel that Bookworm 2024-11-19 ships with.
+# Undo with: sudo apt-mark unhold linux-image-rpi-v8 linux-image-rpi-2712 raspi-firmware
+sudo apt-mark hold linux-image-rpi-v8 linux-image-rpi-2712 raspi-firmware
+uname -r | grep -q '^6\.6\.' || echo "    WARNING: running kernel $(uname -r), not 6.6. Was the card flashed with Bookworm 2024-11-19?"
+
+# uv segfaults on the Pi 3, so the Pi uses the system Python (3.11 on Bookworm)
 # and pip, installing the versions pinned in requirements.txt.
 # requirements.txt is generated from uv.lock on the dev machine with:
 #   uv export --frozen --no-dev --no-emit-project --no-hashes --no-header --no-annotate -o requirements.txt

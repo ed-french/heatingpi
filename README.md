@@ -16,7 +16,9 @@ Raspberry Pi controller for the oil boiler, the heating and hot-water zone valve
 | `notifier.py` | Fault notifications to the house server's `/device_fault` endpoint (Telegram) |
 | `settings.py` | Server URL, temperatures, timeouts and notification settings |
 | `force_just_heat.py`, `force_heat_and_water.py` | Manual override scripts. **Stop the service first.** |
-| `deploy/` | systemd unit and the fresh-SD-card setup script |
+| `deploy/prep_sd_card.sh` | Run on the dev PC: prepares a freshly flashed card for its first boot |
+| `deploy/setup.sh`, `deploy/heatingpi.service` | Run on the Pi: installs everything and the systemd service |
+| `tests/` | Tests for the control loop and notifications; `tests/run_all.py` runs them all |
 
 ## How it works
 
@@ -89,36 +91,84 @@ Faults go to the house server's `/device_fault` endpoint, which passes them on b
 
 Not reported yet: the Pi dying silently, "cleared" messages for faults lasting more than an hour, and a stuck valve or no oil flow. See to-do items 15–17.
 
-## Setting up a new SD card
+## Rebuilding the SD card
 
-1. **Image the card** with [Raspberry Pi Imager](https://www.raspberrypi.com/software/):
-   - OS: *Raspberry Pi OS Lite (64-bit)*
-   - In the customisation settings:
-     - Set the hostname (e.g. `heatingpi`).
-     - Set the username to **`pi`** and choose a password.
-     - Set up Wi-Fi if the Pi isn't wired.
-     - Set your timezone.
-     - On the Services tab, **enable SSH**. If you can, use public-key authentication.
-2. Boot the Pi and SSH in: `ssh pi@heatingpi.local`
-3. Install git, clone the repo and run setup:
+Allow about an hour. The Pi runs **Raspberry Pi OS Lite (64-bit) Bookworm 2024-11-19**, kept on its kernel 6.6. Don't use a newer image: on newer kernels, opening the valve board's serial port reset the Pi (see [Notes for future work](#notes-for-future-work)).
+
+You need:
+- a microSD card of 16 GB or more, and a card reader for the dev PC;
+- Git Bash and a clone of this repo on the dev PC;
+- the Wi-Fi name and password;
+- a password for the `pi` user.
+
+Before you start, **unplug the one-wire temperature sensors** from the valve board if they are connected (to-do 11). The valve board itself can stay plugged in.
+
+### On the dev PC
+
+1. **Download the image.** Go to <https://downloads.raspberrypi.com/raspios_lite_arm64/images/>, open `raspios_lite_arm64-2024-11-19/`, and download `2024-11-19-raspios-bookworm-arm64-lite.img.xz`. There is no need to unzip it.
+2. **Flash the card** with [Raspberry Pi Imager](https://www.raspberrypi.com/software/):
+   1. *Device*: Raspberry Pi 3.
+   2. *Operating system*: scroll to the bottom, choose **Use custom**, and pick the `.img.xz` file.
+   3. *Storage*: the SD card. Check the size, because Imager erases whatever you pick.
+   4. When it asks about OS customisation, choose **No**. Imager doesn't apply customisation to this older image; step 4 does that job.
+   5. Write the card, and let Imager verify it.
+3. **Remount the card.** Imager ejects the card when it finishes. Take it out and put it back in. Windows mounts the small `bootfs` partition as a drive, for example `D:`.
+   > **Windows may offer to format the other partition. Click Cancel.** That partition is the Linux system, which Windows can't read.
+4. **Prepare the first boot.** In Git Bash, from the repo folder, run the following, using your drive letter:
+   ```bash
+   bash deploy/prep_sd_card.sh /d
+   ```
+   It asks for the Wi-Fi name, the Wi-Fi password and the new `pi` password, then writes a one-shot `firstrun.sh` to the card. At first boot that script does the following, then deletes itself:
+   - sets the hostname to `heatingpi`;
+   - creates the user `pi`;
+   - turns on SSH;
+   - sets up Wi-Fi, the GB keyboard and the London timezone.
+5. **Eject the card safely** from Windows.
+
+### On the Pi
+
+6. **Boot it.** Put the card in the Pi and power on. It runs the first-boot setup, reboots once, then joins the Wi-Fi. Wait about 3 minutes, then connect from the dev PC:
+   ```bash
+   ssh pi@heatingpi.local
+   ```
+   If the Pi can't be found:
+   - Look for `heatingpi` in the router's device list and connect by IP address instead.
+   - If it isn't on the network at all, power it off and put the card back in the PC. `cmdline.txt` should have lost its `systemd.run=` hook; if the hook is still there, first boot didn't run. Re-run step 4.
+   - Otherwise connect a screen and keyboard, and read `/var/log/firstrun.log`.
+7. **Install git and the code.** Don't run `apt upgrade` yet: until `setup.sh` holds the kernel, an upgrade would move the Pi to a newer kernel.
    ```bash
    sudo apt update && sudo apt install -y git
    git clone https://github.com/ed-french/heatingpi.git ~/heatingpi/heatingpi
    ~/heatingpi/heatingpi/deploy/setup.sh
    ```
    `setup.sh` does the following, and is safe to re-run:
-   - builds `.venv` with the system Python and the versions pinned in `requirements.txt` (`uv` segfaults on the Pi 3)
-   - adds the user to the `dialout` and `gpio` groups
-   - caps the journald log size
-   - turns off Wi-Fi power saving (it makes the Pi drop off the network)
-   - installs and starts the `heatingpi` systemd service
-4. Reboot once (`sudo reboot`) so the new group memberships apply, then check:
+   - holds the kernel at 6.6, and warns if the running kernel isn't 6.6;
+   - builds `.venv` with the system Python and the versions pinned in `requirements.txt` (`uv` segfaults on the Pi 3);
+   - adds `pi` to the `dialout` and `gpio` groups;
+   - keeps the journald logs across reboots, capped at 50 MB;
+   - turns off Wi-Fi power saving, which made the Pi drop off the network;
+   - installs, enables and starts the `heatingpi` systemd service.
+8. **Upgrade the other packages (optional), then reboot.** The upgrade is safe now that the kernel is held. The reboot makes the new group memberships apply.
    ```bash
-   systemctl status heatingpi
-   curl http://localhost:8181/
+   sudo apt full-upgrade -y
+   sudo reboot
    ```
+9. **Check it.** SSH back in and run:
+   ```bash
+   uname -r                       # should start with 6.6.
+   apt-mark showhold              # should list linux-image-rpi-v8, linux-image-rpi-2712, raspi-firmware
+   systemctl status heatingpi     # should be active (running)
+   curl http://localhost:8181/    # status page: no "Problems:" line, and valve data present
+   journalctl -u heatingpi -f     # watch a few passes; Ctrl+C to stop
+   ```
+   Also:
+   - A Telegram message saying the Pi rebooted should arrive within a minute or so (N1). It shows the notifications work.
+   - Run the tests on the Pi, as described in [Running the tests](#running-the-tests).
+10. **Finish off.**
+    - Give the Pi a DHCP reservation on the router, if other devices reach it by IP address.
+    - Once it has run for a week or so without problems, consider the overlay filesystem (see [Protecting the SD card](#protecting-the-sd-card)).
 
-If other devices reach the Pi by IP, give it a DHCP reservation on the router.
+`settings.py` is in git, so there is nothing else to copy across. If you changed settings on the old card and didn't commit them, they are lost.
 
 ## Day to day
 
@@ -141,6 +191,52 @@ The previous card died, so writes are now kept down:
 For more protection, once everything is working, turn on the read-only overlay filesystem. In `sudo raspi-config`, go to *Performance Options → Overlay File System* and say yes to both prompts.
 
 With the overlay on, nothing is written to the card at all, and logs are lost on reboot. Turn it off again before running `git pull` or changing settings.
+
+## Running the tests
+
+Run these after any change to the control loop, and again on the Pi before restarting the service on the new code:
+
+```bash
+.venv/bin/python tests/run_all.py            # on the Pi
+.venv/Scripts/python.exe tests/run_all.py    # on the Windows dev PC
+```
+
+The tests use mock GPIO pins and fake house and notification servers, so they never switch a relay or send a Telegram message. They can run on the Pi while the service is running. They take about 30 seconds.
+
+| Test | What it covers |
+|---|---|
+| `test_safety.py` | Over-temperature cut-off, the age of the tank reading (against the server's clock), the valve timeout using monotonic time |
+| `test_grace.py` | Riding out server failures for 60 s, then everything off |
+| `test_overrun.py` | Pump overrun, demand coming back during an overrun, and over-temperature skipping the overrun |
+| `test_notify.py` | Raising, debouncing, reminding and clearing faults; retries when the house server is down |
+| `test_failures.py` | Fail-safe exits: a control-loop crash, the serial thread dying, and every relay going off |
+| `test_disabled.py` | Running with `VALVE_BOARD_ENABLED=False` |
+| `test_relaylog.py` | Relays log only real changes, but the pins are driven on every pass |
+
+A new test is a `tests/test_*.py` script that exits 0 when it passes; `run_all.py` finds it automatically. Before the first import of `simpler`, set `settings.NOTIFY_URL=""` (or a fake local server), so the test can never message anyone. The Pi runs Python 3.11, so don't use newer syntax.
+
+## Notes for future work
+
+Things learned the hard way, which the code alone doesn't explain:
+
+- **Stick to kernel 6.6.** The Pi kept resetting whenever the service opened the valve board's serial port (`/dev/ttyACM0`). This happened on newer images, with the one-wire temperature sensors connected to the board. Going back to Bookworm 2024-11-19 (kernel 6.6) and unplugging the sensors fixed it. It's still unknown which of the two mattered, or whether one sensor is faulty (to-do 11), so `setup.sh` holds the kernel packages. Lift the hold only when you can test with a `sudo shutdown -r +10` safety net.
+- **No `uv` on the Pi.** `uv` segfaults on the Pi 3. Use `uv` on the dev PC, and have the Pi install from the exported `requirements.txt` with pip (see [Changing dependencies](#changing-dependencies)).
+- **Imager customisation doesn't work on this image**, which is why `deploy/prep_sd_card.sh` exists. If a future image uses cloud-init (Trixie onwards), Imager's own settings should work again, and the script will no longer be needed.
+- **The Pi has no real-time clock.** Its clock can jump when NTP syncs after boot. So timers use `time.monotonic()`, and the tank reading's age is measured against the house server's own clock (its HTTP `Date` header), not the Pi's.
+- **How `/device_fault` behaves** (HomeServer, `app/device_faults.py`):
+  - an "ok" clears every fault for that device name, which is why each kind of fault has its own `heatingpi-<key>` name;
+  - the same message repeated within an hour is suppressed;
+  - at most 6 messages an hour per device, and 20 in total;
+  - a fault is forgotten after an hour, so the "ok" for a longer fault is dropped (to-do 16).
+- **Testing on the real hardware:**
+  - stop the service (`sudo systemctl stop heatingpi`);
+  - isolate the boiler;
+  - remember that the `force_*.py` scripts drive the relays directly, with none of the safety checks.
+- **The house server** at `192.168.1.125` runs the HomeServer project. It provides:
+  - the demand and tank temperature (`/systemstate`);
+  - the notification endpoint (`/device_fault`).
+
+  Changes to either side of that interface need both repos updating.
 
 ## Changing dependencies
 
@@ -173,10 +269,8 @@ These are in priority order: safety first, then stopping things from switching o
 ### 4. Cut log writes and make rebuilds repeatable
 
 8. ✅ **Log relay changes only when the state changes**. The pin is still driven on every pass, but only actual changes are logged.
-9. **Update the "Setting up a new SD card" section for the image we now use.** That is Raspberry Pi OS Bookworm 2024-11-19 with kernel 6.6. The current Raspberry Pi Imager doesn't apply its customisation to that image, so:
-   - Add the boot-partition prep script (`firstrun.sh` plus the hook in `cmdline.txt`) to `deploy/`.
-   - Add the kernel hold (`apt-mark hold linux-image-rpi-v8 linux-image-rpi-2712 raspi-firmware`) to `setup.sh`.
-10. **Add the test scripts to the repo**, for the fail-safe exit, serial faults and the board being disabled, so they can be re-run after changes.
+9. ✅ **Step-by-step rebuild instructions for the image we now use** (Bookworm 2024-11-19, kernel 6.6). See [Rebuilding the SD card](#rebuilding-the-sd-card). The boot-partition prep script is now `deploy/prep_sd_card.sh`, and `setup.sh` holds the kernel. Not yet tried end to end on a blank card.
+10. ✅ **Test scripts in the repo** (`tests/`, run with `tests/run_all.py`).
 
 ### 5. Hardware
 
@@ -185,8 +279,13 @@ These are in priority order: safety first, then stopping things from switching o
 
 ### 6. Tidying up
 
-13. Remove `FAKE_WAIT_FOR_VALVE_TIME_S` and `SERVER_STATE_FETCH_INTERVAL_S`, which nothing uses. Fix the "damand" typo on the status page.
-14. Delete the old `sd-card-rebuild` branch, locally and on GitHub. It is already merged into master.
+13. ✅ **Unused code removed:**
+    - the `FAKE_WAIT_FOR_VALVE_TIME_S` and `SERVER_STATE_FETCH_INTERVAL_S` settings;
+    - helper methods and imports that nothing called;
+    - the blank log line written on every pass.
+
+    The "damand" typo on the status page is fixed. `pyproject.toml` now allows Python 3.11, which is what the Pi runs.
+14. ✅ **The old `sd-card-rebuild` branch is deleted**, locally and on GitHub.
 
 ### 7. Follow-ups found along the way
 
