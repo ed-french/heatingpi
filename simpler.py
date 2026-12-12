@@ -17,6 +17,11 @@ import os
 
 import threading
 
+NTP_SYNC_FLAG="/run/systemd/timesync/synchronized" # exists once the clock has synced since boot
+
+def current_month()->int:
+    return datetime.datetime.now().month
+
 
 def fail_safe_exit(reason:str="unknown"):
     """Switch every relay off and kill the whole process (systemd restarts it).
@@ -126,7 +131,9 @@ def update_server_alerts(server_state:SysHeatState)->None:
     """Notifications for the house server and the tank reading it passes on."""
     alerts.update("server",server_state.fetch_error is not None,
                   f"Can't get heating/hot water demand from the house server "
-                  f"({server_state.fetch_error}): heating and hot water are OFF until it's back",
+                  f"({server_state.fetch_error}): hot water off, and radiators in safe mode "
+                  f"({settings.SAFE_MODE_ON_MINS} min in every {settings.SAFE_MODE_PERIOD_MINS} min) "
+                  f"after {settings.SAFE_MODE_AFTER_MINS} min",
                   raise_after_s=settings.SERVER_UNREACHABLE_ALERT_MINS*60,
                   clear_text="House server reachable again")
     if server_state.fetch_error is not None:
@@ -180,6 +187,14 @@ class MainState(threading.Thread):
         self.hot_water=SimpleState(["OFF","OPENING_VALVE","HEATING","OVERRUN"],"OFF")
         self.last_good_server_state:SysHeatState|None=None
         self.last_good_server_mono=0.0 # time.monotonic() of last_good_server_state
+        self.started_mono=time.monotonic() # safe mode counts from here if the server has never answered
+        self.clock_matched_server=False # the Pi's clock agreed with the server's at the last good fetch
+        # Safe mode (see _safe_mode_heat). The last burst's start is kept after safe mode ends,
+        # so a connection that keeps dropping can't give more than one burst per period.
+        self.safe_mode=False
+        self.safe_mode_since_mono=0.0
+        self.safe_mode_bursts=0
+        self.safe_mode_last_burst_mono:float|None=None
         self.valve_temp_states=valves_and_temps.ValveTempState.new_blank() # Continuously updates by the thread below by serial monitoring
         self.valve_temp_thread=valves_and_temps.ValvesTemps(self.valve_temp_states)
         if settings.VALVE_BOARD_ENABLED:
@@ -214,6 +229,7 @@ class MainState(threading.Thread):
         if fetched.fetch_error is None:
             self.last_good_server_state=fetched
             self.last_good_server_mono=now
+            self.clock_matched_server=abs((datetime.datetime.now()-fetched.server_time).total_seconds())<3600
             return fetched
         if self.last_good_server_state is not None:
             age_s=now-self.last_good_server_mono
@@ -221,8 +237,63 @@ class MainState(threading.Thread):
                 logging.warning(f"Server fetch failed; keeping the last good state from {age_s:.0f}s ago "
                                 f"(everything off after {settings.SERVER_FAILURE_GRACE_S}s)")
                 return self.last_good_server_state
-            logging.error(f"No good server state for {age_s:.0f}s: everything off until the server is back")
+            logging.error(f"No good server state for {age_s:.0f}s: hot water off, radiators in safe mode "
+                          f"after {settings.SAFE_MODE_AFTER_MINS} min")
         return fetched
+
+    def clock_trusted(self)->bool:
+        """The Pi's date is known to be right. It has no RTC: after a reboot without a network it
+        can be out by however long it was off, or by months with the overlay filesystem on.
+        systemd-timesyncd creates NTP_SYNC_FLAG on its first sync; /run is emptied at every boot."""
+        return os.path.exists(NTP_SYNC_FLAG) or self.clock_matched_server
+
+    def _safe_mode_heat(self,fetched:SysHeatState)->bool|None:
+        """Safe mode: once there has been no good server reply for SAFE_MODE_AFTER_MINS, run the
+        radiators SAFE_MODE_ON_MINS in every SAFE_MODE_PERIOD_MINS so the house can't freeze.
+        Returns whether safe mode wants the radiators on, or None when not in safe mode."""
+        now=time.monotonic()
+        if fetched.fetch_error is None:
+            if self.safe_mode:
+                self.safe_mode=False
+                mins=(now-self.safe_mode_since_mono)/60
+                text=(f"Safe mode ended after {mins:.0f} min ({self.safe_mode_bursts} heating bursts) "
+                      f"while the house server couldn't be reached. The server is back in control")
+                logging.warning(text)
+                # A "fault", not an "ok": the server drops an "ok" if the start message never reached it
+                notifier.notify("safe-mode",text)
+            return None
+        last_ok=self.last_good_server_mono if self.last_good_server_state is not None else self.started_mono
+        if now-last_ok<settings.SAFE_MODE_AFTER_MINS*60:
+            return None
+        if not self.safe_mode:
+            self.safe_mode=True
+            self.safe_mode_since_mono=now
+            self.safe_mode_bursts=0
+            text=(f"Safe mode ON: no good reply from the house server for {(now-last_ok)/60:.0f} min "
+                  f"({fetched.fetch_error}). Radiators {settings.SAFE_MODE_ON_MINS} min in every "
+                  f"{settings.SAFE_MODE_PERIOD_MINS} min, hot water off")
+            logging.error(text)
+            notifier.notify("safe-mode",text) # gets through only if the server is up but answering badly
+        if current_month() in settings.SAFE_MODE_SKIP_MONTHS and self.clock_trusted():
+            return False # summer, and the date can be trusted
+        last=self.safe_mode_last_burst_mono
+        if last is None or now-last>=settings.SAFE_MODE_PERIOD_MINS*60:
+            self.safe_mode_last_burst_mono=last=now
+            self.safe_mode_bursts+=1
+            logging.warning(f"Safe mode: radiators on for {settings.SAFE_MODE_ON_MINS} min")
+        return now-last<settings.SAFE_MODE_ON_MINS*60
+
+    def _safe_mode_str(self)->str:
+        if not self.safe_mode:
+            return "off"
+        mins=(time.monotonic()-self.safe_mode_since_mono)/60
+        if (current_month() in settings.SAFE_MODE_SKIP_MONTHS and self.clock_trusted()) \
+                or self.safe_mode_last_burst_mono is None:
+            return f"ON for {mins:.0f} min (house server unreachable), but not heating in summer"
+        left=settings.SAFE_MODE_ON_MINS-(time.monotonic()-self.safe_mode_last_burst_mono)/60
+        burst=f"burst {self.safe_mode_bursts}, {left:.0f} min left" if left>0 else "between bursts"
+        return (f"ON for {mins:.0f} min (house server unreachable): radiators {settings.SAFE_MODE_ON_MINS} min "
+                f"in every {settings.SAFE_MODE_PERIOD_MINS} min, now {burst}")
 
     def control_pass(self):
         # Fetch requirements from server
@@ -235,10 +306,12 @@ class MainState(threading.Thread):
         # An over-hot tank stops at once: no overrun pushing more heat into it
         tank_overheated=server_state.hot_water_temperature>=settings.HOT_WATER_SHUTDOWN_TEMPERATURE
 
-        # Calculate if we want to heat radiators
-        heat_radiators=server_state.heating_currently_on
+        # Calculate if we want to heat radiators: the server decides, unless it can't be reached
+        safe_mode_heat=self._safe_mode_heat(fetched)
+        heat_radiators=server_state.heating_currently_on if safe_mode_heat is None else safe_mode_heat
 
-        logging.info(f"Heating wanted: {heat_radiators}, Hotter water wanted: {heat_water}")
+        logging.info(f"Heating wanted: {heat_radiators}{' (safe mode)' if self.safe_mode else ''}, "
+                     f"Hot water wanted: {heat_water}")
 
         # Only trust the valve-open flags if the board has reported recently; stale flags
         # (e.g. frozen at "open" after a USB glitch) could start a pump before its valve opens.
@@ -395,6 +468,7 @@ class MainState(threading.Thread):
     def __str__(self):
         problems="".join(f"\n            - {p}" for p in alerts.active()) or " none"
         return f"""Problems:{problems}
+Safe mode: {self._safe_mode_str()}
 Heating:
         Radiators demand: {self.heating}
         Hot water demand: {self.hot_water}

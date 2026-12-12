@@ -22,7 +22,7 @@ Raspberry Pi controller for the oil boiler, the heating and hot-water zone valve
 
 ## How it works
 
-In the diagrams, **N1** to **N9** mark where a fault notification is sent; the numbers match the [notifications table](#notifications).
+In the diagrams, **N1** to **N10** mark where a fault notification is sent; the numbers match the [notifications table](#notifications).
 
 ### Each circuit (hot water and radiators)
 
@@ -66,12 +66,29 @@ flowchart LR
 flowchart LR
     fetch[Fetch demand from<br>house server] --> grace["On failure: last good state<br>for 60 s, then all off (N4)"]
     grace --> hw["Hot water demand<br>≥ 64 °C (N5) or old reading (N6): off<br>otherwise the 45–47 °C band"]
+    grace --> rad["Radiator demand<br>from the server, or after 15 min<br>without it, safe mode (N10)"]
     hw --> circ["Circuit state machines<br>(N8 valve timeout)"]
+    rad --> circ
     board[Valve board<br>USB serial] --> fresh["Data under 30 s old? (N7)"]
     fresh -- "valve-open flags,<br>ignored when stale" --> circ
 ```
 
-Radiator demand goes straight from the server to the circuit. Only hot water has the extra checks.
+Radiator demand comes from the server. Only hot water has the temperature checks.
+
+### Safe mode
+
+If the server can't be reached, the house mustn't freeze. Any failed fetch counts: no network, a timeout, an HTTP error or bad data.
+
+1. For the first 60 s, the last good state is kept.
+2. Then everything goes off.
+3. After 15 min without a good reply (counted from start-up if the server has never answered), the Pi goes into **safe mode**. The radiators run **30 min in every 2 h**, starting at once. Hot water stays off, because the tank temperature is unknown.
+4. The first good reply ends safe mode, and the server is back in control.
+
+More about safe mode:
+- **Bursts:** each burst goes through the normal valve, pump and overrun steps. With no valve board data, the pump and boiler start after the 3 min valve timeout. A connection that keeps dropping can't give more than one burst every 2 h.
+- **Summer:** from May to September there are no bursts, but only when the Pi's clock is known to be right. That means it has synced over the network since boot, or matched the server's clock at the last good reply. The Pi has no real-time clock, so after a reboot without a network its date can be months out. If in doubt, it heats.
+- **Settings:** the `SAFE_MODE_*` values in `settings.py`.
+- **Background:** the reasons are in [docs/safe-mode-plan.md](docs/safe-mode-plan.md).
 
 ### Notifications
 
@@ -88,6 +105,7 @@ Faults go to the house server's `/device_fault` endpoint, which passes them on b
 | N7 | No data from the valve board | `heatingpi-valve-board` | After 2 min | Data arriving again | Board disabled in settings |
 | N8 | Valve didn't confirm it opened; pump started anyway | `heatingpi-hw-valve`, `heatingpi-heating-valve` | At the 3 min timeout | Next time that valve confirms open | Board data stale (N7 covers it), or board disabled |
 | N9 | Pi under-voltage since boot | `heatingpi-power` | Within 5 min | Only by a reboot (the flag is sticky) | — |
+| N10 | Safe mode on, then a report when it ends (how long, how many bursts) | `heatingpi-safe-mode` | On entry, and when the server is back | The end report is sent as a fault, because the server drops an "ok" for a fault it never received | The entry message usually gets lost, because the server is unreachable; the end report gets through |
 
 HomeServer itself reports the Pi going silent for 10 min. Not reported yet: "cleared" messages for faults lasting more than an hour, and a stuck valve or no oil flow. See to-do items 16 and 17.
 
@@ -207,6 +225,7 @@ The tests use mock GPIO pins and fake house and notification servers, so they ne
 |---|---|
 | `test_safety.py` | Over-temperature cut-off, the age of the tank reading (against the server's clock), the valve timeout using monotonic time |
 | `test_grace.py` | Riding out server failures for 60 s, then everything off |
+| `test_safe_mode.py` | Safe mode: when it starts, the burst cycle, flapping connections, recovery and the summer/date rule (uses a fake clock) |
 | `test_overrun.py` | Pump overrun, demand coming back during an overrun, and over-temperature skipping the overrun |
 | `test_notify.py` | Raising, debouncing, reminding and clearing faults; retries when the house server is down |
 | `test_failures.py` | Fail-safe exits: a control-loop crash, the serial thread dying, and every relay going off |
@@ -256,7 +275,7 @@ These are in priority order: safety first, then stopping things from switching o
 2. ✅ **Don't heat hot water on an old tank reading** (`c2d31aa`). The reading's age is measured against the server's own clock (its HTTP `Date` header); older than `HOT_WATER_TEMP_MAX_AGE_MINS` (20) means no hot water.
 3. ✅ **Use `time.monotonic()` for the valve timeout** (`c2d31aa`). An NTP clock jump after boot can no longer make a valve time out at once.
 
-**Next: safe mode when the server can't be reached.** Today a long outage leaves the heating off, so the house could freeze. The plan is ready to pick up: [docs/safe-mode-plan.md](docs/safe-mode-plan.md).
+4a. ✅ **Safe mode when the server can't be reached** (see [Safe mode](#safe-mode)). Still to do from [the plan](docs/safe-mode-plan.md): look at last week's logs, check the NTP flag file on the Pi, test a real burst, and make outages less likely.
 
 ### 2. Stop unnecessary switching
 

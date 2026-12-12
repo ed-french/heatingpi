@@ -17,6 +17,13 @@ SERVER_REQUEST_TIMEOUT_S=10 # Give up on a single request to the house server af
 SERVER_FAILURE_GRACE_S=60 # Keep acting on the last good server state for this long after fetches start failing,
                           # so one blip doesn't cycle the valves and pumps; after that, "everything off"
 
+# Safe mode, so the house can't freeze while the server can't be reached (docs/safe-mode-plan.md).
+# Without the server, the radiators run SAFE_MODE_ON_MINS in every SAFE_MODE_PERIOD_MINS; hot water stays off.
+SAFE_MODE_AFTER_MINS=15      # no good server reply for this long (or since start-up): safe mode
+SAFE_MODE_ON_MINS=30         # radiators on for this long (including the valve opening)...
+SAFE_MODE_PERIOD_MINS=120    # ...in every period of this length; the first burst starts at once
+SAFE_MODE_SKIP_MONTHS=(5,6,7,8,9) # no bursts in these months, but only if the clock is known to be right
+
 VALVE_BOARD_ENABLED=True # ESP32 valve/temp board on /dev/ttyACM0. Opening its port used to reset the whole
                          # Pi while the one-wire temperature sensors were connected (and on the Trixie
                          # kernel); fine on Bookworm 2024-11-19 (kernel 6.6, held) with sensors unplugged.

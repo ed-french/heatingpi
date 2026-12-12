@@ -1,6 +1,15 @@
 # Plan: safe mode, so the house can't freeze when the Pi can't see the server
 
-**Status: not started.** Written 2026-12-11, after an access point fault cut the Pi off from the house server for a while.
+Written 2026-12-11, after an access point fault cut the Pi off from the house server for a while.
+
+**Status (2026-12-12):**
+- **Done:** step 2 (safe mode is built), and the automated tests in step 3 (`tests/test_safe_mode.py`).
+- **Still to do:**
+  - step 1: the logs, and checking the NTP flag file on the Pi;
+  - the real-Pi test in step 3;
+  - step 4: making outages less likely.
+
+One change from the plan: the clock is also trusted if it matched the server's `Date` header at the last good reply, as well as when the NTP flag file exists.
 
 ## The problem
 
