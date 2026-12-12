@@ -3,11 +3,29 @@
 Written 2026-12-11, after an access point fault cut the Pi off from the house server for a while.
 
 **Status (2026-12-12):**
-- **Done:** step 2 (safe mode is built), and the automated tests in step 3 (`tests/test_safe_mode.py`).
+- **Done:**
+  - step 2: safe mode is built (`63bf71a`);
+  - step 3: the automated tests (`tests/test_safe_mode.py`), and a real burst on the Pi (below).
 - **Still to do:**
   - step 1: the logs, and checking the NTP flag file on the Pi;
-  - the real-Pi test in step 3;
+  - the cold-night test in step 3: is 30 min in 2 h enough?
   - step 4: making outages less likely.
+
+### Real-Pi test, 2026-12-12
+
+Method: the server was blocked with `sudo ip route add unreachable 192.168.1.125`, and the status page was polled every 20 s. Every step behaved as designed.
+
+| Time | What happened |
+|---|---|
+| ~14:51 | Server blocked. The "server unreachable" alert showed on the status page after 5 min. |
+| 15:06 | Safe mode on, 15 min after the last good reply. The radiator valve opened and confirmed at once, and the pump and boiler started straight away. `oil_flowing=1`. |
+| 15:06–15:36 | Radiators heating. Hot water off throughout. |
+| 15:35:41 | `oil_flowing` went to 0 shortly before the burst ended: the burner had already stopped by itself (the boiler's own thermostat, presumably). |
+| 15:36 | Burst ended at 30 min: boiler request off, pump overrunning. |
+| 15:38 | Overrun done: valve and pump off, and the valve reported closed. |
+| Route removed | Safe mode off, server alert cleared, and both Telegram messages arrived ("Safe mode ended…" and "House server reachable again"). |
+
+For the oil-flow project: the burner stopped before the 30 min were up, so a burst may give less burn time than its length suggests. Oil flow per burst would show how much heat a burst really delivers.
 
 One change from the plan: the clock is also trusted if it matched the server's `Date` header at the last good reply, as well as when the NTP flag file exists.
 
