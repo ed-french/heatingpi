@@ -89,7 +89,7 @@ Faults go to the house server's `/device_fault` endpoint, which passes them on b
 | N8 | Valve didn't confirm it opened; pump started anyway | `heatingpi-hw-valve`, `heatingpi-heating-valve` | At the 3 min timeout | Next time that valve confirms open | Board data stale (N7 covers it), or board disabled |
 | N9 | Pi under-voltage since boot | `heatingpi-power` | Within 5 min | Only by a reboot (the flag is sticky) | — |
 
-Not reported yet: the Pi dying silently, "cleared" messages for faults lasting more than an hour, and a stuck valve or no oil flow. See to-do items 15–17.
+HomeServer itself reports the Pi going silent for 10 min. Not reported yet: "cleared" messages for faults lasting more than an hour, and a stuck valve or no oil flow. See to-do items 16 and 17.
 
 ## Rebuilding the SD card
 
@@ -256,6 +256,8 @@ These are in priority order: safety first, then stopping things from switching o
 2. ✅ **Don't heat hot water on an old tank reading** (`c2d31aa`). The reading's age is measured against the server's own clock (its HTTP `Date` header); older than `HOT_WATER_TEMP_MAX_AGE_MINS` (20) means no hot water.
 3. ✅ **Use `time.monotonic()` for the valve timeout** (`c2d31aa`). An NTP clock jump after boot can no longer make a valve time out at once.
 
+**Next: safe mode when the server can't be reached.** Today a long outage leaves the heating off, so the house could freeze. The plan is ready to pick up: [docs/safe-mode-plan.md](docs/safe-mode-plan.md).
+
 ### 2. Stop unnecessary switching
 
 4. ✅ **Hysteresis for hot water** (`51f3db9`). Starts below 45 °C, then heats until 47 °C.
@@ -275,7 +277,7 @@ These are in priority order: safety first, then stopping things from switching o
 ### 5. Hardware
 
 11. **Find the faulty one-wire temperature sensor.** Reconnect the sensors one at a time, with the service stopped and `sudo shutdown -r +10` as a safety net. Opening the serial port reset the Pi while they were all connected.
-12. **Turn on the overlay filesystem** once the system has run for a week or so without problems (see [Protecting the SD card](#protecting-the-sd-card)).
+12. **Turn on the overlay filesystem** once the system has run for a week or so without problems (see [Protecting the SD card](#protecting-the-sd-card)). Do safe mode first: with the overlay on, a reboot without a network can put the Pi's date back by months, and the plan allows for that.
 
 ### 6. Tidying up
 
@@ -289,7 +291,7 @@ These are in priority order: safety first, then stopping things from switching o
 
 ### 7. Follow-ups found along the way
 
-15. **Watchdog on the house server for the Pi going silent.** The Pi can't report its own power cut, hang or Wi-Fi loss. The Pi would check in regularly, and HomeServer would alert if it stops.
+15. ✅ **Watchdog on the house server for the Pi going silent.** HomeServer sends one message when the Pi hasn't polled for 10 min, and another when it's back (`app/heartbeats.py`). It recognises the Pi by its IP address, `192.168.1.149`.
 16. **Keep `/device_fault` faults outstanding until cleared** (HomeServer). The endpoint forgets a fault after an hour, so the "cleared" message for a longer fault is dropped. Apply the one-hour limit to repeats only.
 17. **More checks from the valve board:**
     - a valve reporting open after it was told to close (stuck valve or switch);
