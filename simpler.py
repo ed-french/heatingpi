@@ -6,6 +6,7 @@ if __name__=="__main__":
 import relays
 import settings
 import notifier
+import oil_reporter
 from notifier import alerts
 from dataclasses import dataclass
 import valves_and_temps
@@ -209,6 +210,7 @@ class MainState(threading.Thread):
         # trust our state: switch every relay off and exit so systemd restarts us cleanly.
         try:
             notifier.report_startup()
+            oil_reporter.start_if_enabled(self.valve_temp_thread,lambda: relays.boiler_heat_req.is_on)
             next_power_check=0.0
             while True:
                 if settings.VALVE_BOARD_ENABLED and not self.valve_temp_thread.is_alive():

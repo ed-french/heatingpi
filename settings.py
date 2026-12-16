@@ -42,3 +42,10 @@ ALERT_REMIND_HOURS=12            # repeat a still-active problem this often
 SERVER_UNREACHABLE_ALERT_MINS=5  # house server failing this long before it's reported
 VALVE_DATA_ALERT_MINS=2          # no valve-board data this long before it's reported
 POWER_CHECK_INTERVAL_MINS=5      # how often to check the Pi for under-voltage
+
+# Burner on/off readings for the house server's "Oil burn by day" graph (oil_reporter.py). Empty = off.
+# KEEP EMPTY until the HomeServer fix for long gaps is live: before that, the first reading would
+# record about 15 months of false burning. Then set it to "http://192.168.1.125/oil_sensor".
+OIL_SENSOR_URL=""
+OIL_REPORT_INTERVAL_MINS=10      # repeat the current state this often, even with no change
+OIL_STEADY_S=5                   # the signal must hold this long to count as a change

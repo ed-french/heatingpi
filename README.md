@@ -14,6 +14,7 @@ Raspberry Pi controller for the oil boiler, the heating and hot-water zone valve
 | `relays.py` | Relay → GPIO pin mapping |
 | `valves_and_temps.py` | Serial reader for the valve/temperature board |
 | `notifier.py` | Fault notifications to the house server's `/device_fault` endpoint (Telegram) |
+| `oil_reporter.py` | Sends the burner's on/off signal to the house server for its oil burn graph (off for now) |
 | `settings.py` | Server URL, temperatures, timeouts and notification settings |
 | `force_just_heat.py`, `force_heat_and_water.py` | Manual override scripts. **Stop the service first.** |
 | `deploy/prep_sd_card.sh` | Run on the dev PC: prepares a freshly flashed card for its first boot |
@@ -108,6 +109,18 @@ Faults go to the house server's `/device_fault` endpoint, which passes them on b
 | N10 | Safe mode on, then a report when it ends (how long, how many bursts) | `heatingpi-safe-mode` | On entry, and when the server is back | The end report is sent as a fault, because the server drops an "ok" for a fault it never received | The entry message usually gets lost, because the server is unreachable; the end report gets through |
 
 HomeServer itself reports the Pi going silent for 10 min. Not reported yet: "cleared" messages for faults lasting more than an hour, and a stuck valve or no oil flow. See to-do items 16 and 17.
+
+### Oil flow readings
+
+`oil_reporter.py` sends the valve board's `oil_flowing` signal (burner on/off) to the house server's `/oil_sensor` endpoint, for its "Oil burn by day" graph.
+
+> **Off for now.** Keep `OIL_SENSOR_URL` empty in `settings.py` until the HomeServer fix for long gaps is live. Before that, the first reading, even a test one, would record about 15 months of false burning. Once it's live, set it to `http://192.168.1.125/oil_sensor` and restart the service.
+
+- **When it sends:** when the signal changes, every 10 min regardless, and once at startup.
+- **Flicker:** the signal must hold for `OIL_STEADY_S` (5 s) to count as a change. This delays the start and end of a burn equally, so the recorded length stays right.
+- **Valve board silent:** nothing is sent, so an old value is never reported as current.
+- **Server down:** it retries every 30 s with the state at that moment. Nothing is queued, because the server timestamps readings on arrival. A burn that starts and ends during an outage is lost.
+- **Heating control is never affected.** It runs in its own thread, and repeated failures are logged only once an hour.
 
 ## Rebuilding the SD card
 
@@ -228,11 +241,12 @@ The tests use mock GPIO pins and fake house and notification servers, so they ne
 | `test_safe_mode.py` | Safe mode: when it starts, the burst cycle, flapping connections, recovery and the summer/date rule (uses a fake clock) |
 | `test_overrun.py` | Pump overrun, demand coming back during an overrun, and over-temperature skipping the overrun |
 | `test_notify.py` | Raising, debouncing, reminding and clearing faults; retries when the house server is down |
+| `test_oil_reporter.py` | Oil flow readings: changes, flicker, the 10 min repeat, stale board data, server down or slow, and switched off |
 | `test_failures.py` | Fail-safe exits: a control-loop crash, the serial thread dying, and every relay going off |
 | `test_disabled.py` | Running with `VALVE_BOARD_ENABLED=False` |
 | `test_relaylog.py` | Relays log only real changes, but the pins are driven on every pass |
 
-A new test is a `tests/test_*.py` script that exits 0 when it passes; `run_all.py` finds it automatically. Before the first import of `simpler`, set `settings.NOTIFY_URL=""` (or a fake local server), so the test can never message anyone. The Pi runs Python 3.11, so don't use newer syntax.
+A new test is a `tests/test_*.py` script that exits 0 when it passes; `run_all.py` finds it automatically. Before the first import of `simpler`, set `settings.NOTIFY_URL=""` and `settings.OIL_SENSOR_URL=""` (or a fake local server), so the test can never message anyone or send false readings. The Pi runs Python 3.11, so don't use newer syntax.
 
 ## Notes for future work
 
@@ -316,3 +330,4 @@ These are in priority order: safety first, then stopping things from switching o
     - a valve reporting open after it was told to close (stuck valve or switch);
     - the boiler asked to burn with no `oil_flowing`.
 18. **Decide what hot-water boost should do.** `hot_water_boost_requested` isn't used, so boost does nothing while the tank is between 45 and 47 °C.
+19. **Switch on the oil flow readings** once the HomeServer fix is live (see [Oil flow readings](#oil-flow-readings)). Then check that readings arrive and match a real burn.

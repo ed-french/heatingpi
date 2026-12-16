@@ -5,6 +5,7 @@ logging.basicConfig(level=logging.CRITICAL)
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as HTTPServer
 
 import settings
+settings.OIL_SENSOR_URL=""  # never send readings to the real server from tests
 settings.NOTIFY_URL=""  # set to the fake server below before anything can send
 settings.VALVE_BOARD_ENABLED=True
 settings.SERVER_REQUEST_TIMEOUT_S=2

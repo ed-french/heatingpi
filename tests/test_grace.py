@@ -5,6 +5,7 @@ logging.basicConfig(level=logging.CRITICAL)
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import settings
+settings.OIL_SENSOR_URL=""  # never send readings to the real server from tests
 settings.NOTIFY_URL=""  # never message anyone from tests
 settings.VALVE_BOARD_ENABLED=False
 settings.SERVER_REQUEST_TIMEOUT_S=1

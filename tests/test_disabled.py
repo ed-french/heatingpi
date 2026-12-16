@@ -10,6 +10,7 @@ class Boom:
     def __init__(self,*a,**k): opened.append(a); raise AssertionError("serial port opened!")
 serial.Serial=Boom
 import settings
+settings.OIL_SENSOR_URL=""  # never send readings to the real server from tests
 settings.NOTIFY_URL=""  # never message anyone from tests
 settings.VALVE_BOARD_ENABLED=False
 import simpler, relays
