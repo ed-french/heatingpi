@@ -114,9 +114,10 @@ HomeServer itself reports the Pi going silent for 10 min. Not reported yet: "cle
 
 `oil_reporter.py` sends the valve board's `oil_flowing` signal (burner on/off) to the house server's `/oil_sensor` endpoint, for its "Oil burn by day" graph.
 
-> **Off for now.** Keep `OIL_SENSOR_URL` empty in `settings.py` until the HomeServer fix for long gaps is live. Before that, the first reading, even a test one, would record about 15 months of false burning. Once it's live, set it to `http://192.168.1.125/oil_sensor` and restart the service.
+> **On** since 2026-12-17: `OIL_SENSOR_URL` in `settings.py` is `http://192.168.1.125/oil_sensor`. Set it to `""` to switch the readings off.
 
-- **When it sends:** when the signal changes, every 10 min regardless, and once at startup.
+- **When it sends:** at every burner on/off change (which is what the server's burn times come from), plus a repeat of the current state every 10 min so the server can tell "not burning" from "not reporting", and once at startup.
+- **Known limits:** the server assumes each state lasts until the next reading, so during a network outage of under 30 min the last state is counted for the whole gap (longer gaps count as no data). A failed send is retried after 30 s. A fix would be for the Pi to also send its total burn seconds, with the server using differences; that needs a HomeServer change.
 - **Flicker:** the signal must hold for `OIL_STEADY_S` (5 s) to count as a change. This delays the start and end of a burn equally, so the recorded length stays right.
 - **Valve board silent:** nothing is sent, so an old value is never reported as current.
 - **Server down:** it retries every 30 s with the state at that moment. Nothing is queued, because the server timestamps readings on arrival. A burn that starts and ends during an outage is lost.
@@ -330,4 +331,4 @@ These are in priority order: safety first, then stopping things from switching o
     - a valve reporting open after it was told to close (stuck valve or switch);
     - the boiler asked to burn with no `oil_flowing`.
 18. **Decide what hot-water boost should do.** `hot_water_boost_requested` isn't used, so boost does nothing while the tank is between 45 and 47 °C.
-19. **Switch on the oil flow readings** once the HomeServer fix is live (see [Oil flow readings](#oil-flow-readings)). Then check that readings arrive and match a real burn.
+19. ✅ **Switch on the oil flow readings** (see [Oil flow readings](#oil-flow-readings)). Switched on 2026-12-17, once the HomeServer fix for long gaps was live. Still to check: readings arrive and match a real burn.
